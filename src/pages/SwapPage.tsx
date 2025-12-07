@@ -1,22 +1,81 @@
 import { useState } from "react";
 import { Card, Button, Label, Tabs, Alert, Chip } from "@heroui/react";
+import { useAppKitAccount } from '@reown/appkit/react';
+import { useWriteContract, useWaitForTransactionReceipt, useReadContract } from 'wagmi';
+import { parseUnits, formatUnits } from 'viem';
 import { CorridorStatus } from "../components/CorridorStatus";
 import { useRecorr } from "../context/RecorrContext";
+import { RECORR_HOOK_ADDRESS, RECORR_HOOK_ABI, USDC_ADDRESS, ERC20_ABI } from "../config/contracts";
 import type { IntentMode } from "../types";
 
 export function SwapPage() {
-  const { addIntent, walletAddress } = useRecorr();
+  const { addIntent } = useRecorr();
+  const { address, isConnected } = useAppKitAccount();
   const [amountIn, setAmountIn] = useState("");
   const [mode, setMode] = useState<IntentMode>("async");
   const [deadline, setDeadline] = useState("30"); // minutes
   const [showSuccess, setShowSuccess] = useState(false);
 
+  // Read USDC balance
+  const { data: balance } = useReadContract({
+    address: USDC_ADDRESS,
+    abi: ERC20_ABI,
+    functionName: 'balanceOf',
+    args: address ? [address as `0x${string}`] : undefined,
+    query: { enabled: !!address }
+  });
+
+  // Read allowance
+  const { data: allowance } = useReadContract({
+    address: USDC_ADDRESS,
+    abi: ERC20_ABI,
+    functionName: 'allowance',
+    args: address ? [address as `0x${string}`, RECORR_HOOK_ADDRESS] : undefined,
+    query: { enabled: !!address }
+  });
+
+  // Approve USDC
+  const { writeContract: approve, data: approveHash, isPending: isApproving } = useWriteContract();
+  
+  // Create intent transaction
+  const { writeContract: createIntent, data: createIntentHash, isPending: isCreating } = useWriteContract();
+
+  // Wait for approve transaction
+  const { isLoading: isApproveLoading } = useWaitForTransactionReceipt({
+    hash: approveHash,
+  });
+
+  // Wait for create intent transaction
+  const { isLoading: isCreateLoading } = useWaitForTransactionReceipt({
+    hash: createIntentHash,
+  });
+
   const estimatedRate = mode === "async" ? 0.992 : 0.988;
   const estimatedFee = mode === "async" ? 0.08 : 0.15;
   const estimatedOut = amountIn ? (parseFloat(amountIn) * estimatedRate).toFixed(2) : "0";
 
-  const handleSubmit = () => {
-    if (!walletAddress) {
+  const formattedBalance = balance ? formatUnits(balance as bigint, 6) : "0";
+  const needsApproval = allowance && amountIn ? 
+    (allowance as bigint) < parseUnits(amountIn, 6) : true;
+
+  const handleApprove = async () => {
+    if (!amountIn) return;
+    
+    try {
+      approve({
+        address: USDC_ADDRESS,
+        abi: ERC20_ABI,
+        functionName: 'approve',
+        args: [RECORR_HOOK_ADDRESS, parseUnits(amountIn, 6)]
+      });
+    } catch (error) {
+      console.error('Approve error:', error);
+      alert('Failed to approve USDC');
+    }
+  };
+
+  const handleSubmit = async () => {
+    if (!isConnected || !address) {
       alert("Please connect your wallet first");
       return;
     }
@@ -26,18 +85,57 @@ export function SwapPage() {
       return;
     }
 
-    addIntent({
-      owner: walletAddress,
-      direction: "usdc-to-latam",
-      amountIn,
-      minOut: estimatedOut,
-      mode,
-      deadline: Date.now() + parseInt(deadline) * 60 * 1000,
-    });
+    // Check if contract is deployed (address is not zero)
+    if (RECORR_HOOK_ADDRESS === '0x0000000000000000000000000000000000000000') {
+      // Fallback to mock mode if contract not deployed
+      addIntent({
+        owner: address,
+        direction: "usdc-to-latam",
+        amountIn,
+        minOut: estimatedOut,
+        mode,
+        deadline: Date.now() + parseInt(deadline) * 60 * 1000,
+      });
 
-    setShowSuccess(true);
-    setTimeout(() => setShowSuccess(false), 3000);
-    setAmountIn("");
+      setShowSuccess(true);
+      setTimeout(() => setShowSuccess(false), 3000);
+      setAmountIn("");
+      return;
+    }
+
+    try {
+      const deadlineTimestamp = Math.floor(Date.now() / 1000) + parseInt(deadline) * 60;
+      
+      createIntent({
+        address: RECORR_HOOK_ADDRESS,
+        abi: RECORR_HOOK_ABI,
+        functionName: 'createIntent',
+        args: [
+          0, // direction: 0 = usdc-to-latam
+          parseUnits(amountIn, 6),
+          parseUnits(estimatedOut, 6),
+          BigInt(deadlineTimestamp),
+          mode === 'async' ? 0 : 1
+        ]
+      });
+
+      // Also add to local state for UI
+      addIntent({
+        owner: address,
+        direction: "usdc-to-latam",
+        amountIn,
+        minOut: estimatedOut,
+        mode,
+        deadline: deadlineTimestamp * 1000,
+      });
+
+      setShowSuccess(true);
+      setTimeout(() => setShowSuccess(false), 3000);
+      setAmountIn("");
+    } catch (error) {
+      console.error('Transaction error:', error);
+      alert('Failed to create intent');
+    }
   };
 
   return (
@@ -91,7 +189,9 @@ export function SwapPage() {
                 <div>
                   <div className="flex items-center justify-between mb-2">
                     <Label>From</Label>
-                    <span className="text-xs text-muted">Balance: 1,000 USDC</span>
+                    <span className="text-xs text-muted">
+                      Balance: {isConnected ? formattedBalance : "0.00"} USDC
+                    </span>
                   </div>
                   <div className="flex items-center gap-2 p-4 rounded-lg border border-border bg-surface">
                     <input
@@ -191,19 +291,33 @@ export function SwapPage() {
                 )}
 
                 {/* Submit Button */}
-                <Button
-                  variant="primary"
-                  size="lg"
-                  className="w-full font-semibold bg-accent hover:bg-accent/90"
-                  onPress={handleSubmit}
-                  isDisabled={!walletAddress}
-                >
-                  {!walletAddress
-                    ? "Connect Wallet"
-                    : mode === "async"
-                    ? "Submit Async Intent"
-                    : "Swap Now"}
-                </Button>
+                {needsApproval && isConnected && amountIn ? (
+                  <Button
+                    variant="secondary"
+                    size="lg"
+                    className="w-full font-semibold"
+                    onPress={handleApprove}
+                    isDisabled={isApproving || isApproveLoading}
+                  >
+                    {isApproving || isApproveLoading ? "Approving..." : "Approve USDC"}
+                  </Button>
+                ) : (
+                  <Button
+                    variant="primary"
+                    size="lg"
+                    className="w-full font-semibold bg-accent hover:bg-accent/90"
+                    onPress={handleSubmit}
+                    isDisabled={!isConnected || isCreating || isCreateLoading}
+                  >
+                    {!isConnected
+                      ? "Connect Wallet"
+                      : isCreating || isCreateLoading
+                      ? "Creating Intent..."
+                      : mode === "async"
+                      ? "Submit Async Intent"
+                      : "Swap Now"}
+                  </Button>
+                )}
               </Card.Content>
             </Card>
           </div>

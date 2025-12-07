@@ -1,16 +1,11 @@
 import { Button } from "@heroui/react";
 import { Link, useLocation } from "react-router-dom";
-import { useRecorr } from "../context/RecorrContext";
+import { useAppKit, useAppKitAccount } from '@reown/appkit/react'
 
 export function Navbar() {
-  const { walletAddress, connectWallet, disconnectWallet } = useRecorr();
+  const { open } = useAppKit()
+  const { address, isConnected } = useAppKitAccount()
   const location = useLocation();
-
-  const handleConnect = () => {
-    // Mock wallet connection
-    const mockAddress = `0x${Math.random().toString(16).substr(2, 8)}...${Math.random().toString(16).substr(2, 4)}`;
-    connectWallet(mockAddress);
-  };
 
   const isActive = (path: string) => location.pathname === path;
 
@@ -20,7 +15,7 @@ export function Navbar() {
         <div className="flex items-center justify-between">
           {/* Logo */}
           <div className="flex items-center gap-2">
-            <div className="size-8 rounded-lg bg-gradient-to-br from-accent to-cyan-400 flex items-center justify-center">
+            <div className="size-8 rounded-lg bg-linear-to-br from-accent to-cyan-400 flex items-center justify-center">
               <span className="text-white font-bold text-lg">R</span>
             </div>
             <div>
@@ -58,17 +53,17 @@ export function Navbar() {
           </div>
 
           {/* Wallet */}
-          {walletAddress ? (
+          {isConnected && address ? (
             <div className="flex items-center gap-2">
               <div className="px-3 py-1 rounded-lg bg-success/10 text-success text-sm font-mono">
-                {walletAddress}
+                {address.slice(0, 6)}...{address.slice(-4)}
               </div>
-              <Button variant="ghost" size="sm" onPress={disconnectWallet}>
-                Disconnect
+              <Button variant="ghost" size="sm" onPress={() => open()}>
+                Manage
               </Button>
             </div>
           ) : (
-            <Button variant="primary" className="bg-accent hover:bg-accent/90" onPress={handleConnect}>
+            <Button variant="primary" className="bg-accent hover:bg-accent/90" onPress={() => open()}>
               Connect Wallet
             </Button>
           )}

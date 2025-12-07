@@ -1,6 +1,7 @@
 import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
 import { RecorrProvider } from "./context/RecorrContext";
 import { Navbar } from "./components/Navbar";
+import { WalletSync } from "./components/WalletSync";
 import { SwapPage } from "./pages/SwapPage";
 import { IntentsPage } from "./pages/IntentsPage";
 import { OperatorPage } from "./pages/OperatorPage";
@@ -10,6 +11,7 @@ function App() {
   return (
     <RecorrProvider>
       <BrowserRouter>
+        <WalletSync />
         <div className="min-h-screen bg-background">
           <Navbar />
           <Routes>
