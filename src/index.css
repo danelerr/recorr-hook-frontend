@@ -1,2 +1,68 @@
 @import "tailwindcss";
-@import "@heroui/styles"; 
+@import "@heroui/styles";
+
+@layer base {
+  :root,
+  [data-theme="dark"] {
+    color-scheme: dark;
+    
+    --background: #020617;
+    --foreground: #f9fafb;
+    
+    /* Surface (para Cards y componentes no-overlay) */
+    --surface: #0f172a;
+    --surface-foreground: #f9fafb;
+    
+    /* Overlay (para componentes flotantes) */
+    --overlay: #0f172a;
+    --overlay-foreground: #f9fafb;
+    
+    /* Accent - Magenta/Rosa Uniswap */
+    --accent: #ec4899;
+    --accent-foreground: #ffffff;
+    
+    /* Bordes y separadores */
+    --border: #1f2937;
+    --separator: #1f2937;
+    
+    /* Texto secundario */
+    --muted: #9ca3af;
+    
+    /* Estados */
+    --success: #22c55e;
+    --success-foreground: #ffffff;
+    
+    --warning: #fbbf24;
+    --warning-foreground: #000000;
+    
+    --danger: #ef4444;
+    --danger-foreground: #ffffff;
+    
+    /* Default */
+    --default: #1f2937;
+    --default-foreground: #f9fafb;
+    
+    /* Focus */
+    --focus: #22d3ee;
+    --link: #22d3ee;
+    
+    /* Sombras */
+    --surface-shadow: 0 0 0 0 transparent inset;
+    --overlay-shadow: 0 4px 16px 0 rgba(0, 0, 0, 0.3);
+  }
+  
+  body {
+    @apply bg-background text-foreground;
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'SF Pro', 'Segoe UI', sans-serif;
+  }
+}
+
+@theme inline {
+  /* Mapear variables HeroUI a clases Tailwind */
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  
+  /* Cyan como color secundario personalizado */
+  --color-cyan-400: #22d3ee;
+  --color-cyan-500: #06b6d4;
+} 
