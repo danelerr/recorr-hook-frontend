@@ -1,11 +1,22 @@
-import { useState } from "react";
-import { Card, Button, Label, Tabs, Alert, Chip } from "@heroui/react";
+import { useState, useEffect } from "react";
+import { Card, Button, Label, Alert, Chip } from "@heroui/react";
 import { useAppKitAccount } from '@reown/appkit/react';
-import { useWriteContract, useWaitForTransactionReceipt, useReadContract } from 'wagmi';
-import { parseUnits, formatUnits } from 'viem';
+import { useWriteContract, useWaitForTransactionReceipt, useReadContract, useBlockNumber } from 'wagmi';
+import { parseUnits, formatUnits, BaseError, encodeAbiParameters, concatHex, toHex } from 'viem';
 import { CorridorStatus } from "../components/CorridorStatus";
+import { FaucetButton } from "../components/FaucetButton";
+import { Toast } from "../components/Toast";
 import { useRecorr } from "../context/RecorrContext";
-import { RECORR_HOOK_ADDRESS, RECORR_HOOK_ABI, USDC_ADDRESS, ERC20_ABI } from "../config/contracts";
+import { 
+  MOCK_USDC_ADDRESS,
+  MOCK_BOB_ADDRESS,
+  ERC20_ABI,
+  POOL_KEY,
+  RECORR_ROUTER_ADDRESS,
+  RECORR_ROUTER_ABI,
+  MIN_SQRT_PRICE,
+  MAX_SQRT_PRICE
+} from "../config/contracts";
 import type { IntentMode } from "../types";
 
 export function SwapPage() {
@@ -15,126 +26,200 @@ export function SwapPage() {
   const [mode, setMode] = useState<IntentMode>("async");
   const [deadline, setDeadline] = useState("30"); // minutes
   const [showSuccess, setShowSuccess] = useState(false);
+  const [errorMessage, setErrorMessage] = useState("");
+  const [zeroForOne, setZeroForOne] = useState(true); // true: USDC->BOB, false: BOB->USDC
+
+  // Spender is always Router (it handles unlock/settle for both modes)
+  const spender = RECORR_ROUTER_ADDRESS;
+  
+  // Dynamic token addresses based on direction
+  const tokenIn = zeroForOne ? MOCK_USDC_ADDRESS : MOCK_BOB_ADDRESS;
+  const tokenInSymbol = zeroForOne ? 'USDC' : 'BOB';
+  const tokenOutSymbol = zeroForOne ? 'BOB' : 'USDC';
+  
+  // Watch block number for auto-refresh
+  const { data: bn } = useBlockNumber({ watch: true });
 
   // Read USDC balance
-  const { data: balance } = useReadContract({
-    address: USDC_ADDRESS,
+  const { data: usdcBalance, refetch: refetchUsdcBalance } = useReadContract({
+    address: MOCK_USDC_ADDRESS,
     abi: ERC20_ABI,
     functionName: 'balanceOf',
     args: address ? [address as `0x${string}`] : undefined,
     query: { enabled: !!address }
   });
 
-  // Read allowance
-  const { data: allowance } = useReadContract({
-    address: USDC_ADDRESS,
+  // Read BOB balance
+  const { data: bobBalance, refetch: refetchBobBalance } = useReadContract({
+    address: MOCK_BOB_ADDRESS,
     abi: ERC20_ABI,
-    functionName: 'allowance',
-    args: address ? [address as `0x${string}`, RECORR_HOOK_ADDRESS] : undefined,
+    functionName: 'balanceOf',
+    args: address ? [address as `0x${string}`] : undefined,
     query: { enabled: !!address }
   });
 
-  // Approve USDC
-  const { writeContract: approve, data: approveHash, isPending: isApproving } = useWriteContract();
-  
-  // Create intent transaction
-  const { writeContract: createIntent, data: createIntentHash, isPending: isCreating } = useWriteContract();
-
-  // Wait for approve transaction
-  const { isLoading: isApproveLoading } = useWaitForTransactionReceipt({
-    hash: approveHash,
+  // Read allowance for tokenIn (dynamic based on swap direction)
+  const { data: allowance, refetch: refetchAllowance } = useReadContract({
+    address: tokenIn,
+    abi: ERC20_ABI,
+    functionName: 'allowance',
+    args: address ? [address as `0x${string}`, spender] : undefined,
+    query: { enabled: !!address }
   });
 
-  // Wait for create intent transaction
-  const { isLoading: isCreateLoading } = useWaitForTransactionReceipt({
-    hash: createIntentHash,
+  // Read BOB allowance (for future BOB -> USDC swaps)
+  // const { data: bobAllowance } = useReadContract({
+  //   address: MOCK_BOB_ADDRESS,
+  //   abi: ERC20_ABI,
+  //   functionName: 'allowance',
+  //   args: address ? [address as `0x${string}`, RECORR_ROUTER_ADDRESS] : undefined,
+  // });
+
+  // Write contract hooks with async support
+  const { writeContractAsync: approveAsync, isPending: isApproving } = useWriteContract();
+  const { writeContractAsync: executeSwapAsync, data: swapHash, isPending: isSwapping } = useWriteContract();
+
+  // Wait for swap transaction
+  const { isLoading: isSwapLoading, isSuccess: isSwapSuccess } = useWaitForTransactionReceipt({
+    hash: swapHash,
   });
+
+  // Auto-refresh balances and allowance on new blocks
+  useEffect(() => {
+    if (!address) return;
+    refetchUsdcBalance();
+    refetchBobBalance();
+    refetchAllowance();
+  }, [bn, address, refetchUsdcBalance, refetchBobBalance, refetchAllowance]);
 
   const estimatedRate = mode === "async" ? 0.992 : 0.988;
   const estimatedFee = mode === "async" ? 0.08 : 0.15;
   const estimatedOut = amountIn ? (parseFloat(amountIn) * estimatedRate).toFixed(2) : "0";
 
-  const formattedBalance = balance ? formatUnits(balance as bigint, 6) : "0";
-  const needsApproval = allowance && amountIn ? 
-    (allowance as bigint) < parseUnits(amountIn, 6) : true;
+  // Side-effect: Show success when transaction succeeds
+  // Note: Intent ID will be captured by useUserIntents via IntentCreated event
+  useEffect(() => {
+    if (!isSwapSuccess || !swapHash || !address) return;
+
+    // Refetch balances after successful swap
+    refetchUsdcBalance();
+    refetchBobBalance();
+    refetchAllowance();
+
+    // Show success and reset form (use queueMicrotask for React 19)
+    queueMicrotask(() => {
+      setShowSuccess(true);
+      setAmountIn("");
+    });
+  }, [isSwapSuccess, swapHash, address, refetchUsdcBalance, refetchBobBalance, refetchAllowance]);
+
+  const formattedUsdcBalance = usdcBalance ? formatUnits(usdcBalance as bigint, 6) : "0";
+  const formattedBobBalance = bobBalance ? formatUnits(bobBalance as bigint, 6) : "0";
+  
+  // Dynamic balance for tokenIn
+  const tokenInBalance = zeroForOne ? usdcBalance : bobBalance;
+  const formattedTokenInBalance = tokenInBalance ? formatUnits(tokenInBalance as bigint, 6) : "0";
+  
+  // Check if needs approval for current tokenIn
+  const needsApproval = !!amountIn && !!allowance &&
+    (allowance as bigint) < parseUnits(amountIn, 6);
 
   const handleApprove = async () => {
     if (!amountIn) return;
     
     try {
-      approve({
-        address: USDC_ADDRESS,
+      setErrorMessage("");
+      // Approve infinite allowance for better UX (like Uniswap)
+      const MAX_UINT256 = (2n ** 256n) - 1n;
+      await approveAsync({
+        address: tokenIn,
         abi: ERC20_ABI,
         functionName: 'approve',
-        args: [RECORR_HOOK_ADDRESS, parseUnits(amountIn, 6)]
+        args: [spender, MAX_UINT256]
       });
-    } catch (error) {
-      console.error('Approve error:', error);
-      alert('Failed to approve USDC');
+      // Refetch allowance after approval
+      await refetchAllowance();
+    } catch (e) {
+      const err = e as BaseError;
+      console.error('Approve error:', err);
+      setErrorMessage(err.shortMessage ?? err.message ?? `Failed to approve ${tokenInSymbol}`);
     }
   };
 
   const handleSubmit = async () => {
     if (!isConnected || !address) {
-      alert("Please connect your wallet first");
+      setErrorMessage("Please connect your wallet first");
       return;
     }
 
     if (!amountIn || parseFloat(amountIn) <= 0) {
-      alert("Please enter a valid amount");
+      setErrorMessage("Please enter a valid amount");
       return;
     }
 
-    // Check if contract is deployed (address is not zero)
-    if (RECORR_HOOK_ADDRESS === '0x0000000000000000000000000000000000000000') {
-      // Fallback to mock mode if contract not deployed
-      addIntent({
-        owner: address,
-        direction: "usdc-to-latam",
-        amountIn,
-        minOut: estimatedOut,
-        mode,
-        deadline: Date.now() + parseInt(deadline) * 60 * 1000,
-      });
-
-      setShowSuccess(true);
-      setTimeout(() => setShowSuccess(false), 3000);
-      setAmountIn("");
+    // Check balance for tokenIn
+    if (parseFloat(amountIn) > parseFloat(formattedTokenInBalance)) {
+      setErrorMessage(`Insufficient ${tokenInSymbol} balance`);
       return;
     }
 
     try {
+      setErrorMessage("");
+      // Fix deadline: convertir correctamente a timestamp en segundos
       const deadlineTimestamp = Math.floor(Date.now() / 1000) + parseInt(deadline) * 60;
+      const amountWei = parseUnits(amountIn, 6);
+      const minOutWei = parseUnits(estimatedOut, 6);
       
-      createIntent({
-        address: RECORR_HOOK_ADDRESS,
-        abi: RECORR_HOOK_ABI,
-        functionName: 'createIntent',
+      // Uniswap v4: amountSpecified MUST be negative for exactInput
+      const amountSpecified = -BigInt(amountWei);
+      // sqrtPriceLimitX96 depends on direction
+      const sqrtPriceLimitX96 = zeroForOne ? MIN_SQRT_PRICE + 1n : MAX_SQRT_PRICE - 1n;
+      
+      let hookData: `0x${string}`;
+      
+      if (mode === "async") {
+        // ASYNC MODE: Encode hookData with intent params
+        // Format: 0x01 + abi.encode(uint256 minOut, uint48 deadline)
+        const intentParams = encodeAbiParameters(
+          [{ type: 'uint256', name: 'minOut' }, { type: 'uint48', name: 'deadline' }],
+          [minOutWei, deadlineTimestamp]
+        ) as `0x${string}`;
+        hookData = concatHex([toHex(1, { size: 1 }), intentParams]);
+        
+        // Add to local state for UI (will be replaced by real intent from events)
+        addIntent({
+          owner: address,
+          direction: zeroForOne ? "usdc-to-bob" : "bob-to-usdc",
+          amountIn,
+          minOut: estimatedOut,
+          mode: mode,
+          deadline: deadlineTimestamp * 1000, // Convert to ms for UI
+        });
+      } else {
+        // INSTANT MODE: Empty hookData for immediate settlement
+        hookData = "0x";
+      }
+      
+      // Call Router.swap with correct signature (6 parameters)
+      await executeSwapAsync({
+        address: RECORR_ROUTER_ADDRESS,
+        abi: RECORR_ROUTER_ABI,
+        functionName: 'swap',
         args: [
-          0, // direction: 0 = usdc-to-latam
-          parseUnits(amountIn, 6),
-          parseUnits(estimatedOut, 6),
-          BigInt(deadlineTimestamp),
-          mode === 'async' ? 0 : 1
+          POOL_KEY,
+          zeroForOne,
+          amountSpecified,
+          sqrtPriceLimitX96,
+          hookData,
+          minOutWei
         ]
       });
 
-      // Also add to local state for UI
-      addIntent({
-        owner: address,
-        direction: "usdc-to-latam",
-        amountIn,
-        minOut: estimatedOut,
-        mode,
-        deadline: deadlineTimestamp * 1000,
-      });
-
-      setShowSuccess(true);
-      setTimeout(() => setShowSuccess(false), 3000);
-      setAmountIn("");
-    } catch (error) {
-      console.error('Transaction error:', error);
-      alert('Failed to create intent');
+      // Success/reset will be handled by useEffect when isSwapSuccess=true
+    } catch (e) {
+      const err = e as BaseError;
+      console.error('Transaction error:', err);
+      setErrorMessage(err.shortMessage ?? err.message ?? `Failed to ${mode === "async" ? "create intent" : "execute swap"}`);
     }
   };
 
@@ -144,53 +229,64 @@ export function SwapPage() {
         <div className="mb-8">
           <h1 className="text-3xl font-bold text-foreground mb-2">Corridor Swap</h1>
           <p className="text-muted">
-            Swap USDC ↔ LATAM-USD using async intents or instant settlement
+            Swap USDC ↔ BOB using async intents or instant settlement
           </p>
         </div>
 
-        {showSuccess && (
-          <Alert className="mb-6 border border-success bg-success/10">
-            <Alert.Title className="text-success">
-              {mode === "async" ? "Async Intent Created!" : "Swap Executed!"}
-            </Alert.Title>
-            <Alert.Description className="text-muted">
-              {mode === "async"
-                ? "Your order will be batched with others for optimal execution"
-                : "Your swap has been executed instantly"}
-            </Alert.Description>
+        {errorMessage && (
+          <Alert className="mb-6 border border-danger bg-danger/10">
+            <Alert.Title className="text-danger">Error</Alert.Title>
+            <Alert.Description className="text-muted">{errorMessage}</Alert.Description>
           </Alert>
         )}
 
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           {/* Main Swap Card */}
-          <div className="lg:col-span-2">
+          <div className="lg:col-span-2 space-y-6">
+            {/* Faucet Component */}
+            <FaucetButton />
+
             <Card variant="default" className="border border-border">
               <Card.Header>
                 <Card.Title className="text-xl">Recorr Swap</Card.Title>
               </Card.Header>
               <Card.Content className="space-y-6">
                 {/* Mode Selector */}
-                <Tabs defaultSelectedKey={mode} onSelectionChange={(key) => setMode(key as IntentMode)}>
-                  <Tabs.ListContainer>
-                    <Tabs.List aria-label="Swap mode">
-                      <Tabs.Tab id="async">
-                        Async Corridor
-                        <Tabs.Indicator />
-                      </Tabs.Tab>
-                      <Tabs.Tab id="instant">
-                        Instant Swap
-                        <Tabs.Indicator />
-                      </Tabs.Tab>
-                    </Tabs.List>
-                  </Tabs.ListContainer>
-                </Tabs>
+                <div className="grid grid-cols-2 gap-2 p-1 bg-surface rounded-lg border border-border">
+                  <button
+                    onClick={() => setMode("async")}
+                    className={`px-4 py-2 rounded-md text-sm font-medium transition-colors ${
+                      mode === "async"
+                        ? "bg-accent text-white shadow-sm"
+                        : "text-muted hover:text-foreground hover:bg-surface-secondary"
+                    }`}
+                  >
+                    <div className="flex items-center justify-center gap-2">
+                      <span>⏰</span>
+                      <span>Async Intent</span>
+                    </div>
+                  </button>
+                  <button
+                    onClick={() => setMode("instant")}
+                    className={`px-4 py-2 rounded-md text-sm font-medium transition-colors ${
+                      mode === "instant"
+                        ? "bg-warning text-white shadow-sm"
+                        : "text-muted hover:text-foreground hover:bg-surface-secondary"
+                    }`}
+                  >
+                    <div className="flex items-center justify-center gap-2">
+                      <span>⚡</span>
+                      <span>Instant Swap</span>
+                    </div>
+                  </button>
+                </div>
 
                 {/* Token Input */}
                 <div>
                   <div className="flex items-center justify-between mb-2">
                     <Label>From</Label>
                     <span className="text-xs text-muted">
-                      Balance: {isConnected ? formattedBalance : "0.00"} USDC
+                      Balance: {isConnected ? formattedTokenInBalance : "0.00"} {tokenInSymbol}
                     </span>
                   </div>
                   <div className="flex items-center gap-2 p-4 rounded-lg border border-border bg-surface">
@@ -202,15 +298,22 @@ export function SwapPage() {
                       className="flex-1 bg-transparent border-none text-2xl font-semibold text-foreground focus:outline-none"
                     />
                     <div className="flex items-center gap-2 px-3 py-2 rounded-lg bg-background">
-                      <div className="size-6 rounded-full bg-cyan-400" />
-                      <span className="font-semibold">USDC</span>
+                      <div className={`size-6 rounded-full ${zeroForOne ? 'bg-cyan-400' : 'bg-accent'}`} />
+                      <span className="font-semibold">{tokenInSymbol}</span>
                     </div>
                   </div>
                 </div>
 
                 {/* Swap Direction Button */}
                 <div className="flex justify-center">
-                  <button className="p-2 rounded-lg border border-border bg-surface hover:bg-surface-secondary transition-colors">
+                  <button
+                    onClick={() => {
+                      setZeroForOne((v) => !v);
+                      setAmountIn('');
+                      setErrorMessage('');
+                    }}
+                    className="p-2 rounded-lg border border-border bg-surface hover:bg-surface-secondary transition-colors"
+                  >
                     <svg className="size-6 text-muted" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M7 16V4m0 0L3 8m4-4l4 4m6 0v12m0 0l4-4m-4 4l-4-4" />
                     </svg>
@@ -221,15 +324,17 @@ export function SwapPage() {
                 <div>
                   <div className="flex items-center justify-between mb-2">
                     <Label>To</Label>
-                    <span className="text-xs text-muted">≈ {estimatedOut}</span>
+                    <span className="text-xs text-muted">
+                      Balance: {isConnected ? (zeroForOne ? formattedBobBalance : formattedUsdcBalance) : "0.00"} {tokenOutSymbol}
+                    </span>
                   </div>
                   <div className="flex items-center gap-2 p-4 rounded-lg border border-border bg-surface">
                     <div className="flex-1">
                       <span className="text-2xl font-semibold text-muted">{estimatedOut}</span>
                     </div>
                     <div className="flex items-center gap-2 px-3 py-2 rounded-lg bg-background">
-                      <div className="size-6 rounded-full bg-accent" />
-                      <span className="font-semibold">LATAM-USD</span>
+                      <div className={`size-6 rounded-full ${zeroForOne ? 'bg-accent' : 'bg-cyan-400'}`} />
+                      <span className="font-semibold">{tokenOutSymbol}</span>
                     </div>
                   </div>
                 </div>
@@ -242,7 +347,7 @@ export function SwapPage() {
                       <div className="flex-1">
                         <p className="text-sm text-foreground font-medium mb-1">Async Corridor Mode</p>
                         <p className="text-xs text-muted">
-                          Your order will be batched with other users. It may be settled later via CoW to reduce slippage and MEV.
+                          Your order will be batched with others. Passes hookData with intent params for CoW matching.
                         </p>
                       </div>
                     </div>
@@ -250,7 +355,7 @@ export function SwapPage() {
                     <div className="grid grid-cols-2 gap-4">
                       <div>
                         <p className="text-xs text-muted mb-1">Estimated Rate</p>
-                        <p className="text-sm font-semibold text-foreground">1 USDC = {estimatedRate} LATAM</p>
+                        <p className="text-sm font-semibold text-foreground">1 USDC = {estimatedRate} BOB</p>
                       </div>
                       <div>
                         <p className="text-xs text-muted mb-1">Fee</p>
@@ -267,16 +372,27 @@ export function SwapPage() {
                         type="number"
                         value={deadline}
                         onChange={(e) => setDeadline(e.target.value)}
+                        min="1"
+                        placeholder="30"
                         className="w-full px-3 py-2 rounded-lg border border-border bg-surface text-foreground focus:outline-none focus:border-accent"
                       />
                     </div>
                   </div>
                 ) : (
-                  <div className="space-y-3 p-4 rounded-lg bg-surface border border-border">
+                  <div className="space-y-3 p-4 rounded-lg bg-warning/5 border border-warning-soft-hover">
+                    <div className="flex items-start gap-2">
+                      <span className="text-warning">⚡</span>
+                      <div className="flex-1">
+                        <p className="text-sm text-foreground font-medium mb-1">Instant Swap Mode</p>
+                        <p className="text-xs text-muted">
+                          Executes immediately against AMM. Passes empty hookData (0x) for instant settlement.
+                        </p>
+                      </div>
+                    </div>
                     <div className="grid grid-cols-2 gap-4">
                       <div>
                         <p className="text-xs text-muted mb-1">Rate</p>
-                        <p className="text-sm font-semibold text-foreground">1 USDC = {estimatedRate} LATAM</p>
+                        <p className="text-sm font-semibold text-foreground">1 USDC = {estimatedRate} BOB</p>
                       </div>
                       <div>
                         <p className="text-xs text-muted mb-1">Fee</p>
@@ -285,7 +401,7 @@ export function SwapPage() {
                     </div>
                     <div>
                       <p className="text-xs text-muted mb-1">Min Received</p>
-                      <p className="text-sm font-semibold text-foreground">{estimatedOut} LATAM-USD</p>
+                      <p className="text-sm font-semibold text-foreground">{estimatedOut} BOB</p>
                     </div>
                   </div>
                 )}
@@ -297,22 +413,22 @@ export function SwapPage() {
                     size="lg"
                     className="w-full font-semibold"
                     onPress={handleApprove}
-                    isDisabled={isApproving || isApproveLoading}
+                    isDisabled={isApproving}
                   >
-                    {isApproving || isApproveLoading ? "Approving..." : "Approve USDC"}
+                    {isApproving ? "Approving..." : "Approve USDC"}
                   </Button>
                 ) : (
-                  <Button
+  <Button
                     variant="primary"
                     size="lg"
                     className="w-full font-semibold bg-accent hover:bg-accent/90"
                     onPress={handleSubmit}
-                    isDisabled={!isConnected || isCreating || isCreateLoading}
+                    isDisabled={!isConnected || isSwapping || isSwapLoading}
                   >
                     {!isConnected
                       ? "Connect Wallet"
-                      : isCreating || isCreateLoading
-                      ? "Creating Intent..."
+                      : isSwapping || isSwapLoading
+                      ? mode === "async" ? "Creating Intent..." : "Swapping..."
                       : mode === "async"
                       ? "Submit Async Intent"
                       : "Swap Now"}
@@ -328,6 +444,14 @@ export function SwapPage() {
           </div>
         </div>
       </div>
+
+      {/* Toast Notification */}
+      <Toast
+        show={showSuccess}
+        message={mode === "async" ? "Intent created successfully!" : "Swap completed!"}
+        type="success"
+        onHide={() => setShowSuccess(false)}
+      />
     </div>
   );
 }

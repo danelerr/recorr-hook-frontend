@@ -1,8 +1,8 @@
 import { Card, Chip } from "@heroui/react";
-import { useRecorr } from "../context/RecorrContext";
+import { useCorridorMetrics } from "../hooks/useCorridorMetrics";
 
 export function CorridorStatus() {
-  const { corridorMetrics } = useRecorr();
+  const corridorMetrics = useCorridorMetrics();
 
   return (
     <Card variant="default" className="border border-border">
@@ -18,7 +18,7 @@ export function CorridorStatus() {
               +{corridorMetrics.netFlow}
             </span>
             <span className="text-sm text-muted">
-              USDC → LATAM
+              {corridorMetrics.netFlowDirection === 'usdc-to-bob' ? 'USDC → BOB' : 'BOB → USDC'}
             </span>
           </div>
         </div>
@@ -36,31 +36,11 @@ export function CorridorStatus() {
           </div>
         </div>
 
-        {/* Pending Intents */}
-        <div>
-          <p className="text-xs text-muted mb-1">Pending Intents</p>
-          <div className="flex items-center gap-2">
-            <span className="text-2xl font-bold text-warning">
-              {corridorMetrics.pendingIntents}
-            </span>
-            <span className="text-sm text-muted">awaiting batch</span>
-          </div>
-        </div>
-
-        {/* 24h Volume */}
+        {/* Note about onchain data */}
         <div className="pt-3 border-t border-border">
-          <p className="text-xs text-muted mb-1">24h Volume</p>
-          <span className="text-lg font-semibold text-foreground">
-            ${parseFloat(corridorMetrics.totalVolume24h).toLocaleString()}
-          </span>
-        </div>
-
-        {/* LP APY */}
-        <div>
-          <p className="text-xs text-muted mb-1">LP Effective APY</p>
-          <span className="text-lg font-semibold text-success">
-            {corridorMetrics.lpApy}%
-          </span>
+          <p className="text-xs text-muted italic">
+            Reading real data from RecorrHook contract on Sepolia
+          </p>
         </div>
       </Card.Content>
     </Card>

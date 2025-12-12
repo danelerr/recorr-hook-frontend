@@ -1,16 +1,23 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { Card, Chip, Tabs } from "@heroui/react";
-import { useRecorr } from "../context/RecorrContext";
+import { useAppKitAccount } from '@reown/appkit/react';
+import { useUserIntents } from "../hooks/useUserIntents";
 import type { IntentStatus } from "../types";
 
 export function IntentsPage() {
-  const { intents, walletAddress } = useRecorr();
+  const { address } = useAppKitAccount();
+  const { intents } = useUserIntents();
   const [filter, setFilter] = useState<IntentStatus | "all">("all");
-  const [currentTime] = useState(() => Date.now());
+  
+  // Tiempo vivo que se actualiza cada 10 segundos
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 10_000);
+    return () => clearInterval(timer);
+  }, []);
 
-  const userIntents = walletAddress
-    ? intents.filter((intent) => intent.owner === walletAddress)
-    : [];
+  // Los intents ya vienen filtrados por usuario desde useUserIntents
+  const userIntents = intents;
 
   const filteredIntents =
     filter === "all" ? userIntents : userIntents.filter((intent) => intent.status === filter);
@@ -29,7 +36,7 @@ export function IntentsPage() {
   };
 
   const getDirectionLabel = (direction: string) => {
-    return direction === "usdc-to-latam" ? "USDC → LATAM" : "LATAM → USDC";
+    return direction === "usdc-to-bob" ? "USDC → BOB" : "BOB → USDC";
   };
 
   const formatTime = (timestamp: number) => {
@@ -38,7 +45,7 @@ export function IntentsPage() {
   };
 
   const getTimeRemaining = (deadline: number) => {
-    const remaining = deadline - currentTime;
+    const remaining = deadline - now;
     if (remaining <= 0) return "Expired";
     const minutes = Math.floor(remaining / 60000);
     if (minutes < 60) return `${minutes}m`;
@@ -56,7 +63,7 @@ export function IntentsPage() {
           </p>
         </div>
 
-        {!walletAddress ? (
+        {!address ? (
           <Card variant="default" className="border border-border">
             <Card.Content className="py-12 text-center">
               <p className="text-muted text-lg">Connect your wallet to view your intents</p>

@@ -1,9 +1,16 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { Card, Button, Chip, Alert } from "@heroui/react";
+import { useWriteContract, useWaitForTransactionReceipt } from "wagmi";
+import { RECORR_HOOK_ADDRESS, RECORR_HOOK_ABI, POOL_ID } from "../config/contracts";
+import { Toast } from "../components/Toast";
+import { useCorridorMetrics } from "../hooks/useCorridorMetrics";
 import { useRecorr } from "../context/RecorrContext";
 
 export function OperatorPage() {
-  const { getPendingIntents, settleBatch, corridorMetrics, batchHistory } = useRecorr();
+  // TODO: Implement useAllIntents() hook to fetch ALL user intents via getLogs without user filter
+  // For now, using mock data which shows intents from all users
+  const { intents: mockIntents, settleBatch, batchHistory } = useRecorr();
+  const corridorMetrics = useCorridorMetrics();
   const [selectedIntents, setSelectedIntents] = useState<Set<string>>(new Set());
   const [simulationResult, setSimulationResult] = useState<{
     totalZeroForOne: string;
@@ -13,9 +20,23 @@ export function OperatorPage() {
     savingsPercent: string;
   } | null>(null);
   const [showSuccess, setShowSuccess] = useState(false);
-  const [currentTime] = useState(() => Date.now());
+  
+  // Tiempo vivo que se actualiza
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 10_000);
+    return () => clearInterval(timer);
+  }, []);
 
-  const pendingIntents = getPendingIntents();
+  // Batch settlement transaction
+  const { writeContract: settleCorridorBatch, data: settleTxHash, isPending: isSettling } = useWriteContract();
+  const { isLoading: isSettleLoading } = useWaitForTransactionReceipt({
+    hash: settleTxHash,
+  });
+
+  // Filter pending intents (from all users)
+  const allIntents = mockIntents;
+  const pendingIntents = allIntents.filter((intent) => intent.status === 'pending');
 
   const toggleIntent = (id: string) => {
     const newSelected = new Set(selectedIntents);
@@ -40,11 +61,11 @@ export function OperatorPage() {
 
     // Calculate netting
     const zeroForOne = selected
-      .filter((i) => i.direction === "usdc-to-latam")
+      .filter((i) => i.direction === "usdc-to-bob")
       .reduce((sum, i) => sum + parseFloat(i.amountIn), 0);
 
     const oneForZero = selected
-      .filter((i) => i.direction === "latam-to-usdc")
+      .filter((i) => i.direction === "bob-to-usdc")
       .reduce((sum, i) => sum + parseFloat(i.amountIn), 0);
 
     const matchedCoW = Math.min(zeroForOne, oneForZero);
@@ -59,30 +80,53 @@ export function OperatorPage() {
     });
   };
 
-  const runBatchSettlement = () => {
+  const runBatchSettlement = async () => {
     if (!simulationResult) {
       alert("Please simulate batch first");
       return;
     }
 
-    settleBatch(Array.from(selectedIntents), {
-      intentsSettled: selectedIntents.size,
-      matchedCoW: simulationResult.matchedCoW,
-      netToAMM: simulationResult.netToAMM,
-    });
+    if (selectedIntents.size === 0) {
+      alert("No intents selected");
+      return;
+    }
 
-    setShowSuccess(true);
-    setTimeout(() => setShowSuccess(false), 3000);
-    setSelectedIntents(new Set());
-    setSimulationResult(null);
+    try {
+      // Convert intent IDs to bigint array
+      // En producción, estos serían los IDs reales del contrato
+      const intentIds = Array.from(selectedIntents).map(id => BigInt(id.slice(0, 10)));
+
+      // Call settleCorridorBatch onchain (requires poolId and intentIds)
+      settleCorridorBatch({
+        address: RECORR_HOOK_ADDRESS,
+        abi: RECORR_HOOK_ABI,
+        functionName: 'settleCorridorBatch',
+        args: [POOL_ID, intentIds]
+      });
+
+      // Also update local state for UI
+      settleBatch(Array.from(selectedIntents), {
+        intentsSettled: selectedIntents.size,
+        matchedCoW: simulationResult.matchedCoW,
+        netToAMM: simulationResult.netToAMM,
+      });
+
+      setShowSuccess(true);
+      setTimeout(() => setShowSuccess(false), 3000);
+      setSelectedIntents(new Set());
+      setSimulationResult(null);
+    } catch (error) {
+      console.error("Batch settlement error:", error);
+      alert("Failed to settle batch");
+    }
   };
 
   const getDirectionLabel = (direction: string) => {
-    return direction === "usdc-to-latam" ? "USDC → LATAM" : "LATAM → USDC";
+    return direction === "usdc-to-bob" ? "USDC → BOB" : "BOB → USDC";
   };
 
   const getTimeRemaining = (deadline: number) => {
-    const remaining = deadline - currentTime;
+    const remaining = deadline - now;
     if (remaining <= 0) return "Expired";
     const minutes = Math.floor(remaining / 60000);
     if (minutes < 60) return `${minutes}m`;
@@ -109,39 +153,28 @@ export function OperatorPage() {
           </Alert>
         )}
 
-        {/* Corridor Metrics */}
-        <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+        {/* Corridor Metrics - Real Onchain Data */}
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <Card variant="default" className="border border-border">
             <Card.Content className="py-4">
-              <p className="text-xs text-muted mb-2">Net Flow</p>
-              <p className="text-2xl font-bold text-cyan-400">+{corridorMetrics.netFlow}</p>
-              <p className="text-xs text-muted mt-1">USDC → LATAM</p>
-            </Card.Content>
-          </Card>
-
-          <Card variant="default" className="border border-border">
-            <Card.Content className="py-4">
-              <p className="text-xs text-muted mb-2">Dynamic Fee</p>
-              <p className="text-2xl font-bold text-accent">{corridorMetrics.dynamicFee}%</p>
-              <Chip color="success" variant="soft" size="sm" className="mt-1">
-                Optimized
-              </Chip>
-            </Card.Content>
-          </Card>
-
-          <Card variant="default" className="border border-border">
-            <Card.Content className="py-4">
-              <p className="text-xs text-muted mb-2">24h Volume</p>
-              <p className="text-2xl font-bold text-foreground">
-                ${parseFloat(corridorMetrics.totalVolume24h).toLocaleString()}
+              <p className="text-xs text-muted mb-2">Net Flow (Onchain)</p>
+              <p className="text-2xl font-bold text-cyan-400">
+                {corridorMetrics.netFlowDirection === 'usdc-to-bob' ? '+' : '-'}
+                {corridorMetrics.netFlow}
+              </p>
+              <p className="text-xs text-muted mt-1">
+                {corridorMetrics.netFlowDirection === 'usdc-to-bob' ? 'USDC → BOB' : 'BOB → USDC'}
               </p>
             </Card.Content>
           </Card>
 
           <Card variant="default" className="border border-border">
             <Card.Content className="py-4">
-              <p className="text-xs text-muted mb-2">LP Effective APY</p>
-              <p className="text-2xl font-bold text-success">{corridorMetrics.lpApy}%</p>
+              <p className="text-xs text-muted mb-2">Dynamic Fee (Onchain)</p>
+              <p className="text-2xl font-bold text-accent">{(corridorMetrics.dynamicFee * 100).toFixed(2)}%</p>
+              <Chip color="success" variant="soft" size="sm" className="mt-1">
+                Live from Hook
+              </Chip>
             </Card.Content>
           </Card>
         </div>
@@ -226,11 +259,11 @@ export function OperatorPage() {
             <Card.Content className="space-y-4">
               <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
                 <div>
-                  <p className="text-xs text-muted mb-1">Total USDC → LATAM</p>
+                  <p className="text-xs text-muted mb-1">Total USDC → BOB</p>
                   <p className="text-xl font-bold text-foreground">{simulationResult.totalZeroForOne}</p>
                 </div>
                 <div>
-                  <p className="text-xs text-muted mb-1">Total LATAM → USDC</p>
+                  <p className="text-xs text-muted mb-1">Total BOB → USDC</p>
                   <p className="text-xl font-bold text-foreground">{simulationResult.totalOneForZero}</p>
                 </div>
                 <div>
@@ -262,8 +295,11 @@ export function OperatorPage() {
                 size="lg"
                 className="w-full font-semibold bg-accent hover:bg-accent/90"
                 onPress={runBatchSettlement}
+                isDisabled={isSettling || isSettleLoading}
               >
-                Run Batch Settlement ({selectedIntents.size} intents)
+                {isSettling || isSettleLoading 
+                  ? "Settling batch..." 
+                  : `Run Batch Settlement (${selectedIntents.size} intents)`}
               </Button>
             </Card.Content>
           </Card>
@@ -332,6 +368,14 @@ export function OperatorPage() {
           </Card.Content>
         </Card>
       </div>
+
+      {/* Toast Notification */}
+      <Toast
+        show={showSuccess}
+        message={`Batch settled successfully! ${selectedIntents.size} intents processed.`}
+        type="success"
+        onHide={() => setShowSuccess(false)}
+      />
     </div>
   );
 }

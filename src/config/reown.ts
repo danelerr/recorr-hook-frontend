@@ -11,8 +11,9 @@ if (!projectId) {
   throw new Error('VITE_REOWN_PROJECT_ID is not defined in .env file')
 }
 
-// 2. Set up Wagmi adapter
-export const networks: [AppKitNetwork, ...AppKitNetwork[]] = [mainnet, arbitrum, polygon, base, sepolia]
+// 2. Set up Wagmi adapter  
+// Sepolia primero para RecorrHook demo
+export const networks: [AppKitNetwork, ...AppKitNetwork[]] = [sepolia, mainnet, arbitrum, polygon, base]
 
 export const wagmiAdapter = new WagmiAdapter({
   networks,
@@ -35,10 +36,13 @@ export const queryClient = new QueryClient()
 createAppKit({
   adapters: [wagmiAdapter],
   networks,
-  metadata,
+  metadata: {
+    ...metadata,
+    url: typeof window !== 'undefined' ? window.location.origin : 'https://recorrhook.app'
+  },
   projectId,
   features: {
-    analytics: true,
+    analytics: false, // Disable to avoid blocked requests
     email: false,
     socials: []
   },

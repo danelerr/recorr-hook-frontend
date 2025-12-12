@@ -1,8 +1,8 @@
 // Types for RecorrHook Dashboard
 
 export type IntentMode = 'instant' | 'async';
-export type IntentStatus = 'pending' | 'matched' | 'settled' | 'expired';
-export type Direction = 'usdc-to-latam' | 'latam-to-usdc';
+export type IntentStatus = 'pending' | 'matched' | 'settled' | 'expired' | 'cancelled';
+export type Direction = 'usdc-to-bob' | 'bob-to-usdc';
 
 export interface Intent {
   id: string;
@@ -30,7 +30,7 @@ export interface BatchResult {
 }
 
 export interface CorridorMetrics {
-  netFlow: string; // +X USDC → LATAM
+  netFlow: string; // +X USDC → BOB
   netFlowDirection: Direction;
   dynamicFee: number; // percentage
   pendingIntents: number;

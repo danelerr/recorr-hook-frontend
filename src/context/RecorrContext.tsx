@@ -1,9 +1,8 @@
 import { createContext, useContext, useState, type ReactNode } from 'react';
-import type { Intent, CorridorMetrics, BatchResult, IntentStatus } from '../types';
+import type { Intent, BatchResult, IntentStatus } from '../types';
 
 interface RecorrContextType {
   intents: Intent[];
-  corridorMetrics: CorridorMetrics;
   batchHistory: BatchResult[];
   walletAddress: string | null;
   
@@ -25,7 +24,7 @@ const getInitialIntents = (): Intent[] => {
     {
       id: '1',
       owner: '0x1234...5678',
-      direction: 'usdc-to-latam',
+      direction: 'usdc-to-bob',
       amountIn: '100',
       minOut: '99.2',
       mode: 'async',
@@ -36,7 +35,7 @@ const getInitialIntents = (): Intent[] => {
     {
       id: '2',
       owner: '0x8765...4321',
-      direction: 'latam-to-usdc',
+      direction: 'bob-to-usdc',
       amountIn: '80',
       minOut: '79.5',
       mode: 'async',
@@ -49,16 +48,6 @@ const getInitialIntents = (): Intent[] => {
 
 export function RecorrProvider({ children }: { children: ReactNode }) {
   const [intents, setIntents] = useState<Intent[]>(getInitialIntents);
-
-  const [corridorMetrics, setCorridorMetrics] = useState<CorridorMetrics>({
-    netFlow: '2000',
-    netFlowDirection: 'usdc-to-latam',
-    dynamicFee: 0.08,
-    pendingIntents: 2,
-    totalVolume24h: '125000',
-    lpApy: 12.5,
-  });
-
   const [batchHistory, setBatchHistory] = useState<BatchResult[]>([]);
   const [walletAddress, setWalletAddress] = useState<string | null>(null);
 
@@ -70,10 +59,6 @@ export function RecorrProvider({ children }: { children: ReactNode }) {
       status: 'pending',
     };
     setIntents((prev) => [...prev, newIntent]);
-    setCorridorMetrics((prev) => ({
-      ...prev,
-      pendingIntents: prev.pendingIntents + 1,
-    }));
   };
 
   const updateIntentStatus = (id: string, status: IntentStatus, batchId?: string) => {
@@ -96,10 +81,6 @@ export function RecorrProvider({ children }: { children: ReactNode }) {
 
     intentIds.forEach((id) => updateIntentStatus(id, 'settled', batchId));
     setBatchHistory((prev) => [newBatch, ...prev]);
-    setCorridorMetrics((prev) => ({
-      ...prev,
-      pendingIntents: Math.max(0, prev.pendingIntents - intentIds.length),
-    }));
   };
 
   const connectWallet = (address: string) => {
@@ -123,7 +104,6 @@ export function RecorrProvider({ children }: { children: ReactNode }) {
     <RecorrContext.Provider
       value={{
         intents,
-        corridorMetrics,
         batchHistory,
         walletAddress,
         addIntent,
