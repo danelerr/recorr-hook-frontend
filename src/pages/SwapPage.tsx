@@ -92,9 +92,13 @@ export function SwapPage() {
     refetchAllowance();
   }, [bn, address, refetchUsdcBalance, refetchBobBalance, refetchAllowance]);
 
-  const estimatedRate = mode === "async" ? 0.992 : 0.988;
+  // Rates dependen de la dirección del swap
+  // USDC->BOB: ~1:7 ratio (1 USDC = ~7 BOB)
+  // BOB->USDC: ~7:1 ratio (7 BOB = ~1 USDC)
+  const baseRate = zeroForOne ? 7.0 : (1.0 / 7.0);
   const estimatedFee = mode === "async" ? 0.08 : 0.15;
-  const estimatedOut = amountIn ? (parseFloat(amountIn) * estimatedRate).toFixed(2) : "0";
+  const feeMultiplier = 1 - (estimatedFee / 100);
+  const estimatedOut = amountIn ? (parseFloat(amountIn) * baseRate * feeMultiplier).toFixed(2) : "0";
 
   // Side-effect: Show success when transaction succeeds
   // Note: Intent ID will be captured by useUserIntents via IntentCreated event
@@ -121,8 +125,11 @@ export function SwapPage() {
   const formattedTokenInBalance = tokenInBalance ? formatUnits(tokenInBalance as bigint, 6) : "0";
   
   // Check if needs approval for current tokenIn
-  const needsApproval = !!amountIn && !!allowance &&
-    (allowance as bigint) < parseUnits(amountIn, 6);
+  const needsApproval = !!address && !!amountIn
+    ? allowance !== undefined
+      ? (allowance as bigint) < parseUnits(amountIn, 6)
+      : true
+    : false;
 
   const handleApprove = async () => {
     if (!amountIn) return;
@@ -160,6 +167,12 @@ export function SwapPage() {
     // Check balance for tokenIn
     if (parseFloat(amountIn) > parseFloat(formattedTokenInBalance)) {
       setErrorMessage(`Insufficient ${tokenInSymbol} balance`);
+      return;
+    }
+
+    // Check approval before swap
+    if (needsApproval) {
+      setErrorMessage(`Please approve ${tokenInSymbol} first`);
       return;
     }
 
@@ -201,6 +214,18 @@ export function SwapPage() {
       }
       
       // Call Router.swap with correct signature (6 parameters)
+      console.log('Swap params:', {
+        poolKey: POOL_KEY,
+        zeroForOne,
+        amountSpecified: amountSpecified.toString(),
+        sqrtPriceLimitX96: sqrtPriceLimitX96.toString(),
+        hookData,
+        minOutWei: minOutWei.toString(),
+        tokenIn,
+        tokenInSymbol,
+        allowance: allowance?.toString(),
+      });
+
       await executeSwapAsync({
         address: RECORR_ROUTER_ADDRESS,
         abi: RECORR_ROUTER_ABI,
@@ -212,7 +237,8 @@ export function SwapPage() {
           sqrtPriceLimitX96,
           hookData,
           minOutWei
-        ]
+        ],
+        gas: 12_000_000n, // Explicit gas limit to avoid RPC cap issues
       });
 
       // Success/reset will be handled by useEffect when isSwapSuccess=true
@@ -355,7 +381,9 @@ export function SwapPage() {
                     <div className="grid grid-cols-2 gap-4">
                       <div>
                         <p className="text-xs text-muted mb-1">Estimated Rate</p>
-                        <p className="text-sm font-semibold text-foreground">1 USDC = {estimatedRate} BOB</p>
+                        <p className="text-sm font-semibold text-foreground">
+                          1 {tokenInSymbol} ≈ {baseRate.toFixed(2)} {tokenOutSymbol}
+                        </p>
                       </div>
                       <div>
                         <p className="text-xs text-muted mb-1">Fee</p>
@@ -392,7 +420,9 @@ export function SwapPage() {
                     <div className="grid grid-cols-2 gap-4">
                       <div>
                         <p className="text-xs text-muted mb-1">Rate</p>
-                        <p className="text-sm font-semibold text-foreground">1 USDC = {estimatedRate} BOB</p>
+                        <p className="text-sm font-semibold text-foreground">
+                          1 {tokenInSymbol} ≈ {baseRate.toFixed(2)} {tokenOutSymbol}
+                        </p>
                       </div>
                       <div>
                         <p className="text-xs text-muted mb-1">Fee</p>
@@ -401,7 +431,7 @@ export function SwapPage() {
                     </div>
                     <div>
                       <p className="text-xs text-muted mb-1">Min Received</p>
-                      <p className="text-sm font-semibold text-foreground">{estimatedOut} BOB</p>
+                      <p className="text-sm font-semibold text-foreground">{estimatedOut} {tokenOutSymbol}</p>
                     </div>
                   </div>
                 )}
@@ -415,10 +445,10 @@ export function SwapPage() {
                     onPress={handleApprove}
                     isDisabled={isApproving}
                   >
-                    {isApproving ? "Approving..." : "Approve USDC"}
+                    {isApproving ? "Approving..." : `Approve ${tokenInSymbol}`}
                   </Button>
                 ) : (
-  <Button
+                  <Button
                     variant="primary"
                     size="lg"
                     className="w-full font-semibold bg-accent hover:bg-accent/90"
