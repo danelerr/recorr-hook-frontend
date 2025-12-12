@@ -6,7 +6,6 @@ import { parseUnits, formatUnits, BaseError, encodeAbiParameters, concatHex, toH
 import { CorridorStatus } from "../components/CorridorStatus";
 import { FaucetButton } from "../components/FaucetButton";
 import { Toast } from "../components/Toast";
-import { useRecorr } from "../context/RecorrContext";
 import { 
   MOCK_USDC_ADDRESS,
   MOCK_BOB_ADDRESS,
@@ -20,7 +19,7 @@ import {
 import type { IntentMode } from "../types";
 
 export function SwapPage() {
-  const { addIntent } = useRecorr();
+  // NOTE: Removed useRecorr/addIntent - we're 100% onchain now, intents loaded via events
   const { address, isConnected } = useAppKitAccount();
   const [amountIn, setAmountIn] = useState("");
   const [mode, setMode] = useState<IntentMode>("async");
@@ -90,6 +89,16 @@ export function SwapPage() {
     hash: swapHash,
   });
 
+  // Log swap transaction status changes
+  useEffect(() => {
+    if (swapHash) {
+      console.log('📝 Swap transaction hash received:', swapHash);
+      console.log('  - isSwapLoading:', isSwapLoading);
+      console.log('  - isSwapSuccess:', isSwapSuccess);
+      console.log('  - View on Etherscan: https://sepolia.etherscan.io/tx/' + swapHash);
+    }
+  }, [swapHash, isSwapLoading, isSwapSuccess]);
+
   // Auto-refresh balances and allowance on new blocks
   useEffect(() => {
     if (!address) return;
@@ -118,21 +127,31 @@ export function SwapPage() {
   const estimatedOut = amountIn ? (parseFloat(amountIn) * baseRate * feeMultiplier).toFixed(2) : "0";
 
   // Side-effect: Show success when transaction succeeds
-  // Note: Intent ID will be captured by useUserIntents via IntentCreated event
+  // Note: Intent ID will be captured by useOnchainIntents via IntentCreated event
   useEffect(() => {
     if (!isSwapSuccess || !swapHash || !address) return;
 
+    console.log('🎉 SWAP SUCCESS DETECTED!');
+    console.log('  - Transaction hash:', swapHash);
+    console.log('  - User address:', address);
+    console.log('  - Mode was:', mode);
+    console.log('  - If ASYNC mode, intent should be created onchain');
+    console.log('  - Intent will appear in useOnchainIntents hook via IntentCreated event');
+    console.log('  - Check OperatorPage or IntentsPage to see the new intent');
+
     // Refetch balances after successful swap
+    console.log('🔄 Refetching balances...');
     refetchUsdcBalance();
     refetchBobBalance();
     refetchAllowance();
 
     // Show success and reset form (use queueMicrotask for React 19)
     queueMicrotask(() => {
+      console.log('✅ Showing success message and resetting form');
       setShowSuccess(true);
       setAmountIn("");
     });
-  }, [isSwapSuccess, swapHash, address, refetchUsdcBalance, refetchBobBalance, refetchAllowance]);
+  }, [isSwapSuccess, swapHash, address, refetchUsdcBalance, refetchBobBalance, refetchAllowance, mode]);
 
   const formattedUsdcBalance = usdcBalance ? formatUnits(usdcBalance as bigint, 6) : "0";
   const formattedBobBalance = bobBalance ? formatUnits(bobBalance as bigint, 6) : "0";
@@ -231,8 +250,27 @@ export function SwapPage() {
     try {
       setErrorMessage("");
       console.log('✅ All validations passed, proceeding with swap...');
+      console.log('📊 Current state:', {
+        mode,
+        amountIn,
+        tokenIn: tokenInSymbol,
+        tokenOut: tokenOutSymbol,
+        zeroForOne,
+        estimatedOut,
+        deadline: deadline + ' minutes'
+      });
+      
       // Fix deadline: convertir correctamente a timestamp en segundos
       const deadlineTimestamp = Math.floor(Date.now() / 1000) + parseInt(deadline) * 60;
+      const deadlineInMs = deadlineTimestamp * 1000;
+      console.log('⏰ Deadline calculation:', {
+        now: Date.now(),
+        deadlineMinutes: deadline,
+        deadlineTimestamp: deadlineTimestamp,
+        deadlineInMs: deadlineInMs,
+        deadlineDate: new Date(deadlineInMs).toLocaleString()
+      });
+      
       const amountWei = parseUnits(amountIn, 6);
       const minOutWei = parseUnits(estimatedOut, 6);
       
@@ -252,34 +290,34 @@ export function SwapPage() {
         ) as `0x${string}`;
         hookData = concatHex([toHex(1, { size: 1 }), intentParams]);
         
-        // Add to local state for UI (will be replaced by real intent from events)
-        addIntent({
-          owner: address,
-          direction: zeroForOne ? "usdc-to-bob" : "bob-to-usdc",
-          amountIn,
-          minOut: estimatedOut,
-          mode: mode,
-          deadline: deadlineTimestamp * 1000, // Convert to ms for UI
+        console.log('📝 ASYNC MODE - Creating intent with params:', {
+          minOutWei: minOutWei.toString(),
+          deadlineTimestamp,
+          hookDataLength: hookData.length,
+          hookData: hookData.substring(0, 20) + '...'
         });
+        console.log('🎯 Intent will be created onchain and loaded via IntentCreated event');
       } else {
         // INSTANT MODE: Empty hookData for immediate settlement
         hookData = "0x";
+        console.log('⚡ INSTANT MODE - No intent creation');
       }
       
       // Call Router.swap with correct signature (6 parameters)
-      console.log('Swap params:', {
-        poolKey: POOL_KEY,
-        zeroForOne,
-        amountSpecified: amountSpecified.toString(),
-        sqrtPriceLimitX96: sqrtPriceLimitX96.toString(),
-        hookData,
-        minOutWei: minOutWei.toString(),
-        tokenIn,
-        tokenInSymbol,
-        allowance: allowance?.toString(),
-      });
+      console.log('📤 Calling RecorrRouter.swap with params:');
+      console.log('  - Router address:', RECORR_ROUTER_ADDRESS);
+      console.log('  - poolKey:', POOL_KEY);
+      console.log('  - zeroForOne:', zeroForOne);
+      console.log('  - amountSpecified:', amountSpecified.toString());
+      console.log('  - sqrtPriceLimitX96:', sqrtPriceLimitX96.toString());
+      console.log('  - hookData:', hookData);
+      console.log('  - minOutWei:', minOutWei.toString());
+      console.log('  - tokenIn:', tokenIn);
+      console.log('  - allowance:', allowance?.toString());
+      console.log('  - gas limit: 12,000,000');
 
       try {
+        console.log('🔄 Calling executeSwapAsync...');
         await executeSwapAsync({
           address: RECORR_ROUTER_ADDRESS,
           abi: RECORR_ROUTER_ABI,
@@ -294,7 +332,8 @@ export function SwapPage() {
           ],
           gas: 12_000_000n, // Explicit gas limit to avoid RPC cap issues
         });
-        console.log('✅ Swap transaction submitted successfully');
+        console.log('✅ Swap transaction submitted successfully!');
+        console.log('⏳ Waiting for blockchain confirmation...');
       } catch (innerErr) {
         // This catches wallet rejections and contract errors
         console.error('❌ executeSwapAsync error:', innerErr);
@@ -344,9 +383,12 @@ export function SwapPage() {
         </div>
 
         {errorMessage && (
-          <Alert className="mb-6 border border-danger bg-danger/10">
-            <Alert.Title className="text-danger">Error</Alert.Title>
-            <Alert.Description className="text-muted">{errorMessage}</Alert.Description>
+          <Alert className="mb-6 border-2 border-danger bg-danger-soft-hover">
+            <Alert.Title className="text-danger text-lg font-bold">❌ ERROR</Alert.Title>
+            <Alert.Description className="text-foreground font-medium text-base">{errorMessage}</Alert.Description>
+            <Alert.Description className="text-muted text-sm mt-2">
+              💡 Open browser console (F12) to see detailed logs
+            </Alert.Description>
           </Alert>
         )}
 
@@ -360,11 +402,24 @@ export function SwapPage() {
         )}
 
         {(isSwapping || isSwapLoading) && (
-          <Alert className="mb-6 border border-accent bg-accent/10">
-            <Alert.Title className="text-accent">🔄 Transaction in Progress</Alert.Title>
-            <Alert.Description className="text-muted">
-              {isSwapping ? "Please confirm the transaction in your wallet..." : "Waiting for blockchain confirmation..."}
+          <Alert className="mb-6 border-2 border-cyan-400 bg-cyan-400/20">
+            <Alert.Title className="text-cyan-400 text-lg font-bold">
+              {isSwapping ? "⏳ CONFIRM IN WALLET" : "⌛ WAITING FOR CONFIRMATION"}
+            </Alert.Title>
+            <Alert.Description className="text-foreground font-medium">
+              {isSwapping 
+                ? mode === "async"
+                  ? "🎯 Creating ASYNC INTENT - Please confirm in MetaMask/Wallet"
+                  : "⚡ Creating INSTANT SWAP - Please confirm in MetaMask/Wallet"
+                : mode === "async"
+                ? "⏰ Creating intent onchain... Check console for transaction hash"
+                : "⏰ Executing swap onchain... Check console for transaction hash"}
             </Alert.Description>
+            {swapHash && (
+              <Alert.Description className="text-muted text-sm mt-2">
+                Tx: <a href={`https://sepolia.etherscan.io/tx/${swapHash}`} target="_blank" rel="noopener noreferrer" className="text-cyan-400 underline">{swapHash.substring(0, 10)}...{swapHash.substring(swapHash.length - 8)}</a>
+              </Alert.Description>
+            )}
           </Alert>
         )}
 
@@ -439,6 +494,8 @@ export function SwapPage() {
                       setZeroForOne((v) => !v);
                       setAmountIn('');
                       setErrorMessage('');
+                      // Refetch allowance for new tokenIn immediately
+                      setTimeout(() => refetchAllowance(), 0);
                     }}
                     className="p-2 rounded-lg border border-border bg-surface hover:bg-surface-secondary transition-colors"
                   >
@@ -583,12 +640,39 @@ export function SwapPage() {
         </div>
       </div>
 
+      {/* Success Message */}
+      {showSuccess && (
+        <div className="fixed top-20 left-1/2 transform -translate-x-1/2 z-50 w-full max-w-2xl px-4">
+          <Alert className="border-2 border-success bg-success-soft-hover shadow-2xl">
+            <Alert.Title className="text-success text-xl font-bold">
+              ✅ {mode === "async" ? "ASYNC INTENT CREATED!" : "SWAP COMPLETED!"}
+            </Alert.Title>
+            <Alert.Description className="text-foreground font-medium text-base mt-2">
+              {mode === "async" 
+                ? "🎯 Your intent has been created onchain! Go to 'My Intents' page to see it, or check OperatorPage for pending intents."
+                : "⚡ Your swap has been executed instantly on the AMM."}
+            </Alert.Description>
+            <Alert.Description className="text-muted text-sm mt-2">
+              Check browser console (F12) for transaction details and intent ID.
+            </Alert.Description>
+            <Button
+              variant="ghost"
+              size="sm"
+              className="mt-3"
+              onPress={() => setShowSuccess(false)}
+            >
+              Close
+            </Button>
+          </Alert>
+        </div>
+      )}
+
       {/* Toast Notification */}
       <Toast
-        show={showSuccess}
-        message={mode === "async" ? "Intent created successfully!" : "Swap completed!"}
+        show={false}
+        message=""
         type="success"
-        onHide={() => setShowSuccess(false)}
+        onHide={() => {}}
       />
     </div>
   );

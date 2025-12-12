@@ -1,14 +1,18 @@
 import { useState, useEffect } from "react";
 import { Card, Button, Chip, Alert } from "@heroui/react";
 import { useWriteContract, useWaitForTransactionReceipt } from "wagmi";
+import { parseUnits } from "viem";
 import { RECORR_HOOK_ADDRESS, RECORR_HOOK_ABI } from "../config/contracts";
 import { Toast } from "../components/Toast";
 import { useCorridorMetrics } from "../hooks/useCorridorMetrics";
 import { useOnchainIntents } from "../hooks/useOnchainIntents";
 
 export function OperatorPage() {
+  // DIAGNOSTIC: Fetch ALL intents first to see status distribution
+  const { intents: allIntents } = useOnchainIntents();
+  
   // Fetch all pending intents from the blockchain (no user filter)
-  const { intents: pendingIntents } = useOnchainIntents({
+  const { intents: pendingIntents, isLoading: isLoadingIntents, error: intentsError } = useOnchainIntents({
     onlyPending: true,
   });
   const corridorMetrics = useCorridorMetrics();
@@ -21,6 +25,7 @@ export function OperatorPage() {
     savingsPercent: string;
   } | null>(null);
   const [showSuccess, setShowSuccess] = useState(false);
+  const [lastBatchCount, setLastBatchCount] = useState(0);
   
   // Tiempo vivo que se actualiza
   const [now, setNow] = useState(() => Date.now());
@@ -28,6 +33,29 @@ export function OperatorPage() {
     const timer = setInterval(() => setNow(Date.now()), 10_000);
     return () => clearInterval(timer);
   }, []);
+
+  // DIAGNOSTIC: Log status distribution of ALL intents
+  useEffect(() => {
+    if (allIntents.length > 0) {
+      const counts = allIntents.reduce(
+        (acc, i) => ((acc[i.status] = (acc[i.status] ?? 0) + 1), acc),
+        {} as Record<string, number>
+      );
+      console.log('🔍 DIAGNOSTIC - ALL intents counts:', counts);
+      console.log('📅 Sample deadline (first intent):', allIntents[0]?.deadline, 'ms');
+      console.log('⏰ Current time (now):', Date.now(), 'ms');
+      console.log('⚠️ Deadline format check:', allIntents[0]?.deadline > 1_000_000_000_000 ? '✅ Milliseconds (correct)' : '❌ Seconds (WRONG - needs *1000)');
+    }
+  }, [allIntents]);
+
+  // Debug logging for pending intents
+  useEffect(() => {
+    console.log('🎯 OperatorPage - Pending Intents Update:');
+    console.log('  isLoading:', isLoadingIntents);
+    console.log('  error:', intentsError);
+    console.log('  pendingIntents.length:', pendingIntents.length);
+    console.log('  pendingIntents:', pendingIntents);
+  }, [pendingIntents, isLoadingIntents, intentsError]);
 
   // Batch settlement transaction
   const { writeContract: settleCorridorBatch, data: settleTxHash, isPending: isSettling } = useWriteContract();
@@ -97,8 +125,13 @@ export function OperatorPage() {
       // Convert intent IDs to bigint array
       const intentIds = selected.map(intent => BigInt(intent.id));
       
-      // Extract minOut for each intent (for batch settlement amountsOut parameter)
-      const amountsOut = selected.map(intent => BigInt(Math.floor(parseFloat(intent.minOut) * 1e6)));
+      // Extract minOut for each intent using parseUnits (no float rounding errors)
+      const amountsOut = selected.map(intent => parseUnits(intent.minOut, 6));
+
+      console.log('🚀 Settling batch:', {
+        intentIds: intentIds.map(id => id.toString()),
+        amountsOut: amountsOut.map(amt => amt.toString()),
+      });
 
       // Call settleCorridorBatch onchain (requires intentIds and amountsOut)
       settleCorridorBatch({
@@ -108,6 +141,9 @@ export function OperatorPage() {
         args: [intentIds, amountsOut]
       });
 
+      // Save count BEFORE clearing selection
+      setLastBatchCount(selected.length);
+      
       // Success feedback
       setShowSuccess(true);
       setTimeout(() => setShowSuccess(false), 3000);
@@ -146,7 +182,7 @@ export function OperatorPage() {
           <Alert className="border border-success bg-success/10">
             <Alert.Title className="text-success">Batch Settled Successfully!</Alert.Title>
             <Alert.Description className="text-muted">
-              {selectedIntents.size} intents processed with CoW optimization
+              {lastBatchCount} intents processed with CoW optimization
             </Alert.Description>
           </Alert>
         )}
@@ -181,7 +217,9 @@ export function OperatorPage() {
         <Card variant="default" className="border border-border">
           <Card.Header>
             <div className="flex items-center justify-between w-full">
-              <Card.Title className="text-xl">Pending Intents ({pendingIntents.length})</Card.Title>
+              <Card.Title className="text-xl">
+                Pending Intents ({isLoadingIntents ? '...' : pendingIntents.length})
+              </Card.Title>
               <div className="flex items-center gap-2">
                 <Button variant="ghost" size="sm" onPress={selectAll}>
                   Select All
@@ -201,9 +239,22 @@ export function OperatorPage() {
             </div>
           </Card.Header>
           <Card.Content>
-            {pendingIntents.length === 0 ? (
-              <div className="py-8 text-center text-muted">
-                No pending intents
+            {isLoadingIntents ? (
+              <div className="py-8 text-center">
+                <div className="inline-block animate-spin rounded-full h-8 w-8 border-b-2 border-accent mb-3"></div>
+                <p className="text-muted">Loading pending intents from blockchain...</p>
+              </div>
+            ) : intentsError ? (
+              <Alert className="border border-danger bg-danger/10">
+                <Alert.Title className="text-danger">Error Loading Intents</Alert.Title>
+                <Alert.Description className="text-muted">
+                  {intentsError}
+                </Alert.Description>
+              </Alert>
+            ) : pendingIntents.length === 0 ? (
+              <div className="py-8 text-center">
+                <p className="text-muted text-lg mb-2">No pending intents</p>
+                <p className="text-sm text-muted/70">All intents have been settled or expired</p>
               </div>
             ) : (
               <div className="space-y-2">
@@ -303,43 +354,7 @@ export function OperatorPage() {
           </Card>
         )}
 
-        {/* Batch History - Removed for onchain-only version */}
-        {/* TODO: Implement batch history from IntentSettled events */}
-        {false && (
-          <Card variant="default" className="border border-border">
-            <Card.Header>
-              <Card.Title className="text-xl">Recent Batch History</Card.Title>
-            </Card.Header>
-            <Card.Content>
-              <div className="space-y-3">
-                {[].map((batch: any) => (
-                  <div key={batch.batchId} className="p-4 rounded-lg border border-border bg-surface">
-                    <div className="flex items-center justify-between mb-2">
-                      <p className="text-sm font-mono text-cyan-400">{batch.batchId}</p>
-                      <p className="text-xs text-muted">
-                        {new Date(batch.timestamp).toLocaleString()}
-                      </p>
-                    </div>
-                    <div className="grid grid-cols-3 gap-4 text-sm">
-                      <div>
-                        <p className="text-xs text-muted mb-1">Intents Settled</p>
-                        <p className="font-semibold text-foreground">{batch.intentsSettled}</p>
-                      </div>
-                      <div>
-                        <p className="text-xs text-muted mb-1">CoW Matched</p>
-                        <p className="font-semibold text-success">{batch.matchedCoW}</p>
-                      </div>
-                      <div>
-                        <p className="text-xs text-muted mb-1">Net to AMM</p>
-                        <p className="font-semibold text-cyan-400">{batch.netToAMM}</p>
-                      </div>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </Card.Content>
-          </Card>
-        )}
+        {/* Batch History - TODO: Implement batch history from IntentSettled events */}
 
         {/* Solver Panel */}
         <Card variant="default" className="border border-border">
@@ -371,7 +386,7 @@ export function OperatorPage() {
       {/* Toast Notification */}
       <Toast
         show={showSuccess}
-        message={`Batch settled successfully! ${selectedIntents.size} intents processed.`}
+        message={`Batch settled successfully! ${lastBatchCount} intents processed.`}
         type="success"
         onHide={() => setShowSuccess(false)}
       />

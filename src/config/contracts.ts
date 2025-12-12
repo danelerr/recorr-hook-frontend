@@ -120,12 +120,16 @@ export const RECORR_HOOK_ABI = [
     ],
     outputs: [
       {
-        name: '',
+        name: 'cowStats',
         type: 'tuple',
         components: [
-          { name: 'totalAmountIn', type: 'uint256' },
-          { name: 'totalAmountOut', type: 'uint256' },
-          { name: 'settledCount', type: 'uint256' },
+          { name: 'totalIntents', type: 'uint256' },
+          { name: 'totalZeroForOne', type: 'uint256' },
+          { name: 'totalOneForZero', type: 'uint256' },
+          { name: 'matchedAmount', type: 'uint256' },
+          { name: 'netAmountToAmm', type: 'uint256' },
+          { name: 'netDirection', type: 'bool' },
+          { name: 'gasSaved', type: 'uint256' },
         ],
       },
     ],
