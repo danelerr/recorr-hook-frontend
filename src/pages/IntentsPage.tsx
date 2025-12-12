@@ -1,12 +1,14 @@
 import { useState, useEffect } from "react";
 import { Card, Chip, Tabs } from "@heroui/react";
 import { useAppKitAccount } from '@reown/appkit/react';
-import { useUserIntents } from "../hooks/useUserIntents";
+import { useOnchainIntents } from "../hooks/useOnchainIntents";
 import type { IntentStatus } from "../types";
 
 export function IntentsPage() {
   const { address } = useAppKitAccount();
-  const { intents } = useUserIntents();
+  const { intents } = useOnchainIntents({
+    owner: address as `0x${string}`,
+  });
   const [filter, setFilter] = useState<IntentStatus | "all">("all");
   
   // Tiempo vivo que se actualiza cada 10 segundos
@@ -16,7 +18,7 @@ export function IntentsPage() {
     return () => clearInterval(timer);
   }, []);
 
-  // Los intents ya vienen filtrados por usuario desde useUserIntents
+  // Los intents ya vienen filtrados por usuario desde useOnchainIntents
   const userIntents = intents;
 
   const filteredIntents =

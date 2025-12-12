@@ -19,6 +19,8 @@ export interface Intent {
   nettingAmount?: string;
   ammAmount?: string;
   txHash?: string;
+  amountOut?: string;
+  poolId?: string;
 }
 
 export interface BatchResult {

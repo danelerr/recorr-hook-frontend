@@ -28,6 +28,7 @@ export function SwapPage() {
   const [showSuccess, setShowSuccess] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
   const [zeroForOne, setZeroForOne] = useState(true); // true: USDC->BOB, false: BOB->USDC
+  const [pendingApprovalHash, setPendingApprovalHash] = useState<`0x${string}` | undefined>();
 
   // Spender is always Router (it handles unlock/settle for both modes)
   const spender = RECORR_ROUTER_ADDRESS;
@@ -79,6 +80,11 @@ export function SwapPage() {
   const { writeContractAsync: approveAsync, isPending: isApproving } = useWriteContract();
   const { writeContractAsync: executeSwapAsync, data: swapHash, isPending: isSwapping } = useWriteContract();
 
+  // Wait for approval transaction
+  const { isLoading: isApprovalLoading, isSuccess: isApprovalSuccess } = useWaitForTransactionReceipt({
+    hash: pendingApprovalHash,
+  });
+
   // Wait for swap transaction
   const { isLoading: isSwapLoading, isSuccess: isSwapSuccess } = useWaitForTransactionReceipt({
     hash: swapHash,
@@ -91,6 +97,17 @@ export function SwapPage() {
     refetchBobBalance();
     refetchAllowance();
   }, [bn, address, refetchUsdcBalance, refetchBobBalance, refetchAllowance]);
+
+  // Refetch allowance when approval is confirmed
+  useEffect(() => {
+    if (isApprovalSuccess && pendingApprovalHash) {
+      console.log('✅ Approval confirmed, refreshing allowance...');
+      setTimeout(() => {
+        refetchAllowance();
+        setPendingApprovalHash(undefined);
+      }, 1000); // Small delay to ensure blockchain state is updated
+    }
+  }, [isApprovalSuccess, pendingApprovalHash, refetchAllowance]);
 
   // Rates dependen de la dirección del swap
   // USDC->BOB: ~1:7 ratio (1 USDC = ~7 BOB)
@@ -132,52 +149,88 @@ export function SwapPage() {
     : false;
 
   const handleApprove = async () => {
-    if (!amountIn) return;
+    if (!amountIn) {
+      console.warn('⚠️ handleApprove called without amountIn');
+      return;
+    }
     
     try {
       setErrorMessage("");
+      console.log('🔄 Requesting approval for', tokenInSymbol, 'to', spender);
+      
       // Approve infinite allowance for better UX (like Uniswap)
       const MAX_UINT256 = (2n ** 256n) - 1n;
-      await approveAsync({
-        address: tokenIn,
-        abi: ERC20_ABI,
-        functionName: 'approve',
-        args: [spender, MAX_UINT256]
-      });
-      // Refetch allowance after approval
-      await refetchAllowance();
+      
+      try {
+        const hash = await approveAsync({
+          address: tokenIn,
+          abi: ERC20_ABI,
+          functionName: 'approve',
+          args: [spender, MAX_UINT256]
+        });
+        
+        console.log('📝 Approval tx submitted:', hash);
+        setPendingApprovalHash(hash);
+        
+        // Don't refetch immediately - wait for confirmation in useEffect
+      } catch (innerErr) {
+        console.error('❌ approveAsync error:', innerErr);
+        throw innerErr; // Re-throw to outer catch
+      }
     } catch (e) {
       const err = e as BaseError;
-      console.error('Approve error:', err);
-      setErrorMessage(err.shortMessage ?? err.message ?? `Failed to approve ${tokenInSymbol}`);
+      console.error('❌ Approve error (outer catch):', err);
+      
+      // Provide user-friendly error messages
+      let errorMsg = err.shortMessage ?? err.message ?? `Failed to approve ${tokenInSymbol}`;
+      
+      // Check error code first (more reliable)
+      const errorCode = (err as any)?.code;
+      if (errorCode === 4001) {
+        errorMsg = 'Approval cancelled by user';
+      } else if (errorMsg.toLowerCase().includes('user rejected') || errorMsg.toLowerCase().includes('user denied')) {
+        errorMsg = 'Approval cancelled by user';
+      } else if (errorMsg.toLowerCase().includes('insufficient funds')) {
+        errorMsg = 'Insufficient funds for gas';
+      }
+      
+      setErrorMessage(errorMsg);
+      setPendingApprovalHash(undefined);
     }
   };
 
   const handleSubmit = async () => {
+    console.log('🚀 handleSubmit called', { isConnected, address, amountIn, mode, needsApproval });
+    
     if (!isConnected || !address) {
       setErrorMessage("Please connect your wallet first");
+      console.warn('⚠️ Wallet not connected');
       return;
     }
 
     if (!amountIn || parseFloat(amountIn) <= 0) {
       setErrorMessage("Please enter a valid amount");
+      console.warn('⚠️ Invalid amount:', amountIn);
       return;
     }
 
     // Check balance for tokenIn
     if (parseFloat(amountIn) > parseFloat(formattedTokenInBalance)) {
       setErrorMessage(`Insufficient ${tokenInSymbol} balance`);
+      console.warn('⚠️ Insufficient balance:', amountIn, '>', formattedTokenInBalance);
       return;
     }
 
     // Check approval before swap
     if (needsApproval) {
       setErrorMessage(`Please approve ${tokenInSymbol} first`);
+      console.warn('⚠️ Approval needed. Current allowance:', allowance?.toString());
       return;
     }
 
     try {
       setErrorMessage("");
+      console.log('✅ All validations passed, proceeding with swap...');
       // Fix deadline: convertir correctamente a timestamp en segundos
       const deadlineTimestamp = Math.floor(Date.now() / 1000) + parseInt(deadline) * 60;
       const amountWei = parseUnits(amountIn, 6);
@@ -226,26 +279,57 @@ export function SwapPage() {
         allowance: allowance?.toString(),
       });
 
-      await executeSwapAsync({
-        address: RECORR_ROUTER_ADDRESS,
-        abi: RECORR_ROUTER_ABI,
-        functionName: 'swap',
-        args: [
-          POOL_KEY,
-          zeroForOne,
-          amountSpecified,
-          sqrtPriceLimitX96,
-          hookData,
-          minOutWei
-        ],
-        gas: 12_000_000n, // Explicit gas limit to avoid RPC cap issues
-      });
+      try {
+        await executeSwapAsync({
+          address: RECORR_ROUTER_ADDRESS,
+          abi: RECORR_ROUTER_ABI,
+          functionName: 'swap',
+          args: [
+            POOL_KEY,
+            zeroForOne,
+            amountSpecified,
+            sqrtPriceLimitX96,
+            hookData,
+            minOutWei
+          ],
+          gas: 12_000_000n, // Explicit gas limit to avoid RPC cap issues
+        });
+        console.log('✅ Swap transaction submitted successfully');
+      } catch (innerErr) {
+        // This catches wallet rejections and contract errors
+        console.error('❌ executeSwapAsync error:', innerErr);
+        throw innerErr; // Re-throw to outer catch
+      }
 
       // Success/reset will be handled by useEffect when isSwapSuccess=true
     } catch (e) {
       const err = e as BaseError;
-      console.error('Transaction error:', err);
-      setErrorMessage(err.shortMessage ?? err.message ?? `Failed to ${mode === "async" ? "create intent" : "execute swap"}`);
+      console.error('❌ Transaction error (outer catch):', err);
+      console.error('Error details:', {
+        shortMessage: err.shortMessage,
+        message: err.message,
+        cause: err.cause,
+        name: err.name
+      });
+      
+      // Provide more helpful error messages
+      let errorMsg = err.shortMessage ?? err.message ?? `Failed to ${mode === "async" ? "create intent" : "execute swap"}`;
+      
+      // Check error code first (more reliable than string matching)
+      const errorCode = (err as any)?.code;
+      if (errorCode === 4001) {
+        errorMsg = 'Transaction cancelled by user';
+      } else if (errorMsg.toLowerCase().includes('user rejected') || errorMsg.toLowerCase().includes('user denied')) {
+        errorMsg = 'Transaction cancelled by user';
+      } else if (errorMsg.toLowerCase().includes('insufficient funds')) {
+        errorMsg = 'Insufficient funds for gas';
+      } else if (errorMsg.toLowerCase().includes('nonce')) {
+        errorMsg = 'Transaction conflict - please try again';
+      } else if (errorMsg.toLowerCase().includes('gas required exceeds')) {
+        errorMsg = 'Transaction would fail - check token balances and allowances';
+      }
+      
+      setErrorMessage(errorMsg);
     }
   };
 
@@ -263,6 +347,24 @@ export function SwapPage() {
           <Alert className="mb-6 border border-danger bg-danger/10">
             <Alert.Title className="text-danger">Error</Alert.Title>
             <Alert.Description className="text-muted">{errorMessage}</Alert.Description>
+          </Alert>
+        )}
+
+        {(isApproving || isApprovalLoading) && (
+          <Alert className="mb-6 border border-warning bg-warning/10">
+            <Alert.Title className="text-warning">⏳ Approval in Progress</Alert.Title>
+            <Alert.Description className="text-muted">
+              {isApproving ? "Please confirm the approval in your wallet..." : "Waiting for blockchain confirmation..."}
+            </Alert.Description>
+          </Alert>
+        )}
+
+        {(isSwapping || isSwapLoading) && (
+          <Alert className="mb-6 border border-accent bg-accent/10">
+            <Alert.Title className="text-accent">🔄 Transaction in Progress</Alert.Title>
+            <Alert.Description className="text-muted">
+              {isSwapping ? "Please confirm the transaction in your wallet..." : "Waiting for blockchain confirmation..."}
+            </Alert.Description>
           </Alert>
         )}
 
@@ -443,9 +545,13 @@ export function SwapPage() {
                     size="lg"
                     className="w-full font-semibold"
                     onPress={handleApprove}
-                    isDisabled={isApproving}
+                    isDisabled={isApproving || isApprovalLoading}
                   >
-                    {isApproving ? "Approving..." : `Approve ${tokenInSymbol}`}
+                    {isApproving 
+                      ? "Approving..." 
+                      : isApprovalLoading 
+                      ? "Confirming Approval..." 
+                      : `Approve ${tokenInSymbol}`}
                   </Button>
                 ) : (
                   <Button
@@ -453,12 +559,14 @@ export function SwapPage() {
                     size="lg"
                     className="w-full font-semibold bg-accent hover:bg-accent/90"
                     onPress={handleSubmit}
-                    isDisabled={!isConnected || isSwapping || isSwapLoading}
+                    isDisabled={!isConnected || isSwapping || isSwapLoading || isApproving || isApprovalLoading}
                   >
                     {!isConnected
                       ? "Connect Wallet"
                       : isSwapping || isSwapLoading
                       ? mode === "async" ? "Creating Intent..." : "Swapping..."
+                      : isApproving || isApprovalLoading
+                      ? "Waiting for Approval..."
                       : mode === "async"
                       ? "Submit Async Intent"
                       : "Swap Now"}

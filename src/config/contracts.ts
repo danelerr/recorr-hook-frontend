@@ -29,109 +29,128 @@ export const POOL_KEY = {
 export const MIN_SQRT_PRICE = 4295128739n;
 export const MAX_SQRT_PRICE = 1461446703485210103287273052203988822378723970342n;
 
-// RecorrHook ABI - Main functions
+// Deploy block for efficient log queries (avoid scanning from 0)
+export const DEPLOY_BLOCK = 9816876n;
+export const MAX_BLOCK_RANGE = 49_000n; // RPC limit for getLogs
+
+// Token decimals
+export const DECIMALS = 6n;
+
+// Initial FX rate for USDC/BOB pool (1 USDC ≈ 7 BOB)
+export const FX_RATE = 7n;
+
+// RecorrHook ABI - Aligned with deployed contract (JSON format)
 export const RECORR_HOOK_ABI = [
   {
-    name: 'createIntent',
+    name: 'nextIntentId',
     type: 'function',
-    stateMutability: 'nonpayable',
-    inputs: [
-      { name: 'poolId', type: 'bytes32' },
-      { name: 'user', type: 'address' },
-      { name: 'zeroForOne', type: 'bool' },
-      { name: 'amount', type: 'uint256' },
-      { name: 'minOut', type: 'uint256' },
-      { name: 'deadline', type: 'uint256' }
-    ],
-    outputs: []
+    stateMutability: 'view',
+    inputs: [],
+    outputs: [{ name: '', type: 'uint256' }],
   },
   {
-    name: 'cancelIntent',
+    // mapping(uint256 => Intent) getter
+    name: 'intents',
     type: 'function',
-    stateMutability: 'nonpayable',
-    inputs: [
+    stateMutability: 'view',
+    inputs: [{ name: '', type: 'uint256' }],
+    outputs: [
+      { name: 'owner', type: 'address' },
+      { name: 'zeroForOne', type: 'bool' },
+      { name: 'amountSpecified', type: 'uint128' },
+      { name: 'sqrtPriceLimitX96', type: 'uint160' },
+      { name: 'minOut', type: 'uint256' },
+      { name: 'deadline', type: 'uint48' },
+      { name: 'settled', type: 'bool' },
       { name: 'poolId', type: 'bytes32' },
-      { name: 'intentId', type: 'uint256' }
     ],
-    outputs: []
+  },
+  {
+    name: 'getIntent',
+    type: 'function',
+    stateMutability: 'view',
+    inputs: [{ name: 'intentId', type: 'uint256' }],
+    outputs: [
+      {
+        name: '',
+        type: 'tuple',
+        components: [
+          { name: 'owner', type: 'address' },
+          { name: 'zeroForOne', type: 'bool' },
+          { name: 'amountSpecified', type: 'uint128' },
+          { name: 'sqrtPriceLimitX96', type: 'uint160' },
+          { name: 'minOut', type: 'uint256' },
+          { name: 'deadline', type: 'uint48' },
+          { name: 'settled', type: 'bool' },
+          { name: 'poolId', type: 'bytes32' },
+        ],
+      },
+    ],
+  },
+  {
+    name: 'IntentCreated',
+    type: 'event',
+    inputs: [
+      { name: 'intentId', type: 'uint256', indexed: true },
+      { name: 'owner', type: 'address', indexed: true },
+      { name: 'poolId', type: 'bytes32', indexed: true },
+      { name: 'zeroForOne', type: 'bool', indexed: false },
+      { name: 'amountSpecified', type: 'uint128', indexed: false },
+      { name: 'minOut', type: 'uint256', indexed: false },
+      { name: 'deadline', type: 'uint48', indexed: false },
+    ],
+  },
+  {
+    name: 'IntentSettled',
+    type: 'event',
+    inputs: [
+      { name: 'intentId', type: 'uint256', indexed: true },
+      { name: 'owner', type: 'address', indexed: true },
+      { name: 'amountIn', type: 'uint256', indexed: false },
+      { name: 'amountOut', type: 'uint256', indexed: false },
+    ],
   },
   {
     name: 'settleCorridorBatch',
     type: 'function',
     stateMutability: 'nonpayable',
     inputs: [
-      { name: 'poolId', type: 'bytes32' },
-      { name: 'intentIds', type: 'uint256[]' }
-    ],
-    outputs: []
-  },
-  {
-    name: 'getIntent',
-    type: 'function',
-    stateMutability: 'view',
-    inputs: [
-      { name: 'poolId', type: 'bytes32' },
-      { name: 'intentId', type: 'uint256' }
+      { name: 'intentIds', type: 'uint256[]' },
+      { name: 'amountsOut', type: 'uint256[]' },
     ],
     outputs: [
       {
-        components: [
-          { name: 'user', type: 'address' },
-          { name: 'zeroForOne', type: 'bool' },
-          { name: 'amount', type: 'uint256' },
-          { name: 'minOut', type: 'uint256' },
-          { name: 'deadline', type: 'uint256' },
-          { name: 'executed', type: 'bool' },
-          { name: 'cancelled', type: 'bool' }
-        ],
         name: '',
-        type: 'tuple'
-      }
-    ]
+        type: 'tuple',
+        components: [
+          { name: 'totalAmountIn', type: 'uint256' },
+          { name: 'totalAmountOut', type: 'uint256' },
+          { name: 'settledCount', type: 'uint256' },
+        ],
+      },
+    ],
   },
   {
     name: 'getPoolFee',
     type: 'function',
     stateMutability: 'view',
     inputs: [{ name: 'poolId', type: 'bytes32' }],
-    outputs: [{ name: '', type: 'uint24' }]
+    outputs: [{ name: '', type: 'uint24' }],
   },
   {
     name: 'netFlow',
     type: 'function',
     stateMutability: 'view',
     inputs: [{ name: 'poolId', type: 'bytes32' }],
-    outputs: [{ name: '', type: 'int256' }]
+    outputs: [{ name: '', type: 'int256' }],
   },
   {
     name: 'getIntentCount',
     type: 'function',
     stateMutability: 'view',
     inputs: [{ name: 'poolId', type: 'bytes32' }],
-    outputs: [{ name: '', type: 'uint256' }]
+    outputs: [{ name: '', type: 'uint256' }],
   },
-  {
-    name: 'IntentCreated',
-    type: 'event',
-    inputs: [
-      { name: 'poolId', type: 'bytes32', indexed: true },
-      { name: 'intentId', type: 'uint256', indexed: true },
-      { name: 'user', type: 'address', indexed: true },
-      { name: 'zeroForOne', type: 'bool', indexed: false },
-      { name: 'amount', type: 'uint256', indexed: false },
-      { name: 'minOut', type: 'uint256', indexed: false },
-      { name: 'deadline', type: 'uint256', indexed: false }
-    ]
-  },
-  {
-    name: 'IntentSettled',
-    type: 'event',
-    inputs: [
-      { name: 'poolId', type: 'bytes32', indexed: true },
-      { name: 'intentId', type: 'uint256', indexed: true },
-      { name: 'amountOut', type: 'uint256', indexed: false }
-    ]
-  }
 ] as const;
 
 // RecorrRouter ABI - Real deployed signature (6 parameters)

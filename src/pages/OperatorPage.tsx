@@ -1,15 +1,16 @@
 import { useState, useEffect } from "react";
 import { Card, Button, Chip, Alert } from "@heroui/react";
 import { useWriteContract, useWaitForTransactionReceipt } from "wagmi";
-import { RECORR_HOOK_ADDRESS, RECORR_HOOK_ABI, POOL_ID } from "../config/contracts";
+import { RECORR_HOOK_ADDRESS, RECORR_HOOK_ABI } from "../config/contracts";
 import { Toast } from "../components/Toast";
 import { useCorridorMetrics } from "../hooks/useCorridorMetrics";
-import { useRecorr } from "../context/RecorrContext";
+import { useOnchainIntents } from "../hooks/useOnchainIntents";
 
 export function OperatorPage() {
-  // TODO: Implement useAllIntents() hook to fetch ALL user intents via getLogs without user filter
-  // For now, using mock data which shows intents from all users
-  const { intents: mockIntents, settleBatch, batchHistory } = useRecorr();
+  // Fetch all pending intents from the blockchain (no user filter)
+  const { intents: pendingIntents } = useOnchainIntents({
+    onlyPending: true,
+  });
   const corridorMetrics = useCorridorMetrics();
   const [selectedIntents, setSelectedIntents] = useState<Set<string>>(new Set());
   const [simulationResult, setSimulationResult] = useState<{
@@ -34,9 +35,7 @@ export function OperatorPage() {
     hash: settleTxHash,
   });
 
-  // Filter pending intents (from all users)
-  const allIntents = mockIntents;
-  const pendingIntents = allIntents.filter((intent) => intent.status === 'pending');
+  // pendingIntents already filtered from useOnchainIntents (onlyPending: true)
 
   const toggleIntent = (id: string) => {
     const newSelected = new Set(selectedIntents);
@@ -92,25 +91,24 @@ export function OperatorPage() {
     }
 
     try {
+      // Get selected intents data
+      const selected = pendingIntents.filter((i) => selectedIntents.has(i.id));
+      
       // Convert intent IDs to bigint array
-      // En producción, estos serían los IDs reales del contrato
-      const intentIds = Array.from(selectedIntents).map(id => BigInt(id.slice(0, 10)));
+      const intentIds = selected.map(intent => BigInt(intent.id));
+      
+      // Extract minOut for each intent (for batch settlement amountsOut parameter)
+      const amountsOut = selected.map(intent => BigInt(Math.floor(parseFloat(intent.minOut) * 1e6)));
 
-      // Call settleCorridorBatch onchain (requires poolId and intentIds)
+      // Call settleCorridorBatch onchain (requires intentIds and amountsOut)
       settleCorridorBatch({
         address: RECORR_HOOK_ADDRESS,
         abi: RECORR_HOOK_ABI,
         functionName: 'settleCorridorBatch',
-        args: [POOL_ID, intentIds]
+        args: [intentIds, amountsOut]
       });
 
-      // Also update local state for UI
-      settleBatch(Array.from(selectedIntents), {
-        intentsSettled: selectedIntents.size,
-        matchedCoW: simulationResult.matchedCoW,
-        netToAMM: simulationResult.netToAMM,
-      });
-
+      // Success feedback
       setShowSuccess(true);
       setTimeout(() => setShowSuccess(false), 3000);
       setSelectedIntents(new Set());
@@ -305,15 +303,16 @@ export function OperatorPage() {
           </Card>
         )}
 
-        {/* Batch History */}
-        {batchHistory.length > 0 && (
+        {/* Batch History - Removed for onchain-only version */}
+        {/* TODO: Implement batch history from IntentSettled events */}
+        {false && (
           <Card variant="default" className="border border-border">
             <Card.Header>
               <Card.Title className="text-xl">Recent Batch History</Card.Title>
             </Card.Header>
             <Card.Content>
               <div className="space-y-3">
-                {batchHistory.slice(0, 5).map((batch) => (
+                {[].map((batch: any) => (
                   <div key={batch.batchId} className="p-4 rounded-lg border border-border bg-surface">
                     <div className="flex items-center justify-between mb-2">
                       <p className="text-sm font-mono text-cyan-400">{batch.batchId}</p>

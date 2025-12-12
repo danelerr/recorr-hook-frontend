@@ -3,15 +3,27 @@ import { useEffect, useMemo, useState } from 'react';
 import { useAppKitAccount } from '@reown/appkit/react';
 import { usePublicClient, useWatchContractEvent, useBlockNumber, useReadContracts } from 'wagmi';
 import { parseAbiItem, formatUnits } from 'viem';
-import { RECORR_HOOK_ADDRESS, RECORR_HOOK_ABI, POOL_ID } from '../config/contracts';
+import { RECORR_HOOK_ADDRESS, RECORR_HOOK_ABI, POOL_ID, DEPLOY_BLOCK, MAX_BLOCK_RANGE } from '../config/contracts';
 import type { Intent } from '../types';
 
+// Event signature - indexed order: intentId, owner, poolId
 const IntentCreatedEvent = parseAbiItem(
-  'event IntentCreated(bytes32 indexed poolId,uint256 indexed intentId,address indexed user,bool zeroForOne,uint256 amount,uint256 minOut,uint256 deadline)'
+  'event IntentCreated(uint256 indexed intentId, address indexed owner, bytes32 indexed poolId, bool zeroForOne, uint128 amountSpecified, uint256 minOut, uint48 deadline)'
 );
 
-// Set to your deploy block to avoid scanning from genesis (0 = scan all history)
-const DEPLOY_BLOCK = 0n;
+// Type helper for getLogs result
+type IntentCreatedLog = {
+  blockNumber: bigint;
+  args: {
+    intentId: bigint;
+    owner: string;
+    poolId: string;
+    zeroForOne: boolean;
+    amountSpecified: bigint;
+    minOut: bigint;
+    deadline: number;
+  };
+};
 
 export function useUserIntents() {
   const { address } = useAppKitAccount();
@@ -33,16 +45,26 @@ export function useUserIntents() {
 
     (async () => {
       try {
-        const logs = await publicClient.getLogs({
-          address: RECORR_HOOK_ADDRESS,
-          event: IntentCreatedEvent,
-          args: { poolId: POOL_ID, user: address as `0x${string}` },
-          fromBlock: DEPLOY_BLOCK,
-          toBlock: 'latest',
-        });
+        const latest = await publicClient.getBlockNumber();
+        const allLogs: IntentCreatedLog[] = [];
+
+        // Page through blocks to avoid RPC limit (50k blocks)
+        for (let from = DEPLOY_BLOCK; from <= latest; from += (MAX_BLOCK_RANGE + 1n)) {
+          const to = (from + MAX_BLOCK_RANGE) > latest ? latest : (from + MAX_BLOCK_RANGE);
+
+          const chunk = await publicClient.getLogs({
+            address: RECORR_HOOK_ADDRESS,
+            event: IntentCreatedEvent,
+            args: { owner: address as `0x${string}`, poolId: POOL_ID }, // Correct indexed order
+            fromBlock: from,
+            toBlock: to,
+          }) as unknown as IntentCreatedLog[];
+
+          allLogs.push(...chunk);
+        }
 
         // Get unique intent IDs
-        const ids = Array.from(new Set(logs.map((l) => l.args.intentId!)));
+        const ids = Array.from(new Set(allLogs.map((l) => l.args.intentId))) as bigint[];
         setIntentIds(ids);
 
         // Load timestamps from cache or fetch blocks
@@ -56,11 +78,11 @@ export function useUserIntents() {
         }
 
         // Get unique block numbers
-        const uniqueBlocks = Array.from(new Set(logs.map((l) => l.blockNumber)));
+        const uniqueBlocks = Array.from(new Set(allLogs.map((l) => l.blockNumber)));
         
         // Fetch block data for timestamps
         const blocks = await Promise.all(
-          uniqueBlocks.map((bn) => publicClient.getBlock({ blockNumber: bn }))
+          uniqueBlocks.map((bn) => publicClient.getBlock({ blockNumber: bn! }))
         );
 
         // Map blockNumber -> timestamp(ms)
@@ -68,10 +90,10 @@ export function useUserIntents() {
         blocks.forEach((b) => tsByBlock.set(b.number, Number(b.timestamp) * 1000));
 
         // Assign createdAt by intentId (using first log found)
-        for (const log of logs) {
-          const id = log.args.intentId!.toString();
+        for (const log of allLogs) {
+          const id = log.args.intentId.toString();
           if (nextMap[id]) continue;
-          const ts = tsByBlock.get(log.blockNumber);
+          const ts = tsByBlock.get(log.blockNumber!);
           if (!ts) continue;
           nextMap[id] = ts;
           localStorage.setItem(`intent_${id}_createdAt`, String(Math.floor(ts / 1000)));
@@ -84,19 +106,21 @@ export function useUserIntents() {
     })();
   }, [address, publicClient, blockNumber]);
 
-  // Watch for new IntentCreated events in real-time
+  // 2) Watch for new IntentCreated events in real-time
   useWatchContractEvent({
     address: RECORR_HOOK_ADDRESS,
-    abi: RECORR_HOOK_ABI,
+    abi: RECORR_HOOK_ABI as any,
     eventName: 'IntentCreated',
-    args: address ? { poolId: POOL_ID, user: address as `0x${string}` } : undefined,
+    args: address ? { owner: address as `0x${string}`, poolId: POOL_ID } : undefined,
     enabled: !!address,
     onLogs: async (logs) => {
       if (!publicClient) return;
-      for (const l of logs) {
-        const id = l.args.intentId as bigint;
+      for (const l of logs as unknown as IntentCreatedLog[]) {
+        const id = l.args.intentId;
         try {
-          const block = await publicClient.getBlock({ blockNumber: l.blockNumber });
+          const blockNum = l.blockNumber;
+          if (!blockNum) continue;
+          const block = await publicClient.getBlock({ blockNumber: blockNum });
           const createdAtMs = Number(block.timestamp) * 1000;
 
           setIntentIds((prev) => (prev.includes(id) ? prev : [id, ...prev]));
@@ -112,13 +136,15 @@ export function useUserIntents() {
   // 3) Watch for IntentSettled events to update status
   useWatchContractEvent({
     address: RECORR_HOOK_ADDRESS,
-    abi: RECORR_HOOK_ABI,
+    abi: RECORR_HOOK_ABI as any,
     eventName: 'IntentSettled',
     args: { poolId: POOL_ID },
     onLogs: (logs) => {
-      for (const l of logs) {
-        const id = l.args.intentId as bigint;
-        const amountOut = l.args.amountOut as bigint;
+      for (const l of logs as any[]) {
+        const id = l.args?.intentId as bigint;
+        const amountOut = l.args?.amountOut as bigint;
+        
+        if (!id || !amountOut) continue;
         
         // Cache settlement info
         localStorage.setItem(`intent_${id}_settledAt`, String(Math.floor(Date.now() / 1000)));
@@ -131,9 +157,9 @@ export function useUserIntents() {
   const { data: intentsRaw, isLoading, refetch } = useReadContracts({
     contracts: intentIds.map((id) => ({
       address: RECORR_HOOK_ADDRESS,
-      abi: RECORR_HOOK_ABI,
+      abi: RECORR_HOOK_ABI as any,
       functionName: 'getIntent',
-      args: [POOL_ID, id] as const,
+      args: [id] as const,
     })),
     query: { enabled: intentIds.length > 0 },
   });
@@ -157,13 +183,21 @@ export function useUserIntents() {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         const r = rowData.result as any;
         const id = intentIds[i];
-        const deadlineMs = Number(r.deadline) * 1000;
+        
+        // Intent struct: (owner, zeroForOne, amountSpecified, sqrtPriceLimitX96, minOut, deadline, settled, poolId)
+        const owner = r[0] as string;
+        const zeroForOne = r[1] as boolean;
+        const amountSpecified = r[2] as bigint;
+        const minOut = r[4] as bigint;
+        const deadline = r[5] as bigint;
+        const settled = r[6] as boolean;
+
+        const deadlineMs = Number(deadline) * 1000;
         const createdAtMs = createdAtById[id.toString()] ?? now;
 
         const expired = deadlineMs <= now;
         const status: Intent['status'] =
-          r.cancelled ? 'cancelled' :
-          r.executed ? 'settled' :
+          settled ? 'settled' :
           expired ? 'expired' : 'pending';
 
         // Load cached settlement data
@@ -172,10 +206,10 @@ export function useUserIntents() {
 
         return {
           id: id.toString(),
-          owner: r.user as string,
-          direction: r.zeroForOne ? 'usdc-to-bob' : 'bob-to-usdc',
-          amountIn: formatUnits(r.amount as bigint, 6),
-          minOut: formatUnits(r.minOut as bigint, 6),
+          owner,
+          direction: zeroForOne ? 'usdc-to-bob' : 'bob-to-usdc',
+          amountIn: formatUnits(amountSpecified, 6),
+          minOut: formatUnits(minOut, 6),
           deadline: deadlineMs,
           createdAt: createdAtMs,
           status,
